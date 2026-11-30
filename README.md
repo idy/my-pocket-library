@@ -1,0 +1,107 @@
+# Shelf · 小书架
+
+Shelf is a Gizlet app for children learning English from their own files: picture books, textbooks, songs and videos on the handheld's card. It reads along, listens with the screen off, and plays videos, and it keeps each profile's reading progress. It brings no content and never goes online.
+
+<p align="center">
+  <img src="store/screenshots/shelf.png" width="48%" alt="The shelf, browsing a folder of picture books">&nbsp;
+  <img src="store/screenshots/reader.png" width="48%" alt="A picture book page reading aloud">
+  <br>
+  <img src="store/screenshots/listen.png" width="48%" alt="Listening to a textbook's page tracks">&nbsp;
+  <img src="store/screenshots/unlock.png" width="48%" alt="The locked screen asking to hold A">
+</p>
+
+## Features
+
+- **The library is a folder.** The TF2 card wherever it is mounted, or one folder chosen in Settings. Its folders are the shelf; each folder of media is a book (a PDF or numbered images), an album or a video set. Audio named `p012-1 Title.mp3` belongs to page 12. The format is in [docs/library-format.md](docs/library-format.md) ([中文](docs/library-format.zh-CN.md)).
+- **Read along.** A picture book (one track a page) plays each page and turns it when the audio ends. A textbook plays a page's parts on A. Whole page or fit-width scrolling, 1×/0.75×/0.5× speed with the pitch kept, and repeat.
+- **Listen.** Y plays an album, a book's audio or a video's sound in order. After a few seconds the screen locks and the backlight turns off while it plays. Volume keys work while locked; any other button, the power key included, lights the screen with "Hold A to unlock", and holding A for two seconds unlocks. A bedtime timer fades out and puts the handheld to sleep.
+- **Watch.** Full-screen video, continuing to the next and resuming where it stopped.
+- **Progress per profile.** Position, percentage, finished and how often, first and last opened, time spent in all and per mode, kept in the profile's save folder as an append-only log. Items are known by content, so progress follows renamed and moved files and survives deletion.
+
+## Controls
+
+| Handheld | Keyboard | Does |
+| --- | --- | --- |
+| D-pad | Arrows or WASD | Move; turn pages (Left/Right) and scroll (Up/Down) in a book; seek ±10 s while playing |
+| A | Enter, K or Space | Open; play or pause; hold 2 s to unlock |
+| B | Escape, J or Backspace | Back; quits from the shelf |
+| X | I or Tab | Options: display, speed, repeat, auto turn, bedtime |
+| Y | U | Listen with the screen locking |
+| L / R | Q / E | Switch tabs on the home screen; previous and next track |
+| Volume | `-` / `=` | Volume, also while locked |
+| Power | P | Lights the locked screen |
+
+A and B follow the Launcher's swap setting (`GIZLET_SWAP_AB`). The UI is in English or Simplified Chinese from `GIZLET_LANG`.
+
+## Requirements on the handheld
+
+Gizlet OS with runtime 1, which carries raylib and GStreamer with FFmpeg's decoders. Keeping the screen off while playing, and keeping the handheld from its idle sleep while a video or book audio plays, use the power service's `/run/gizlet/power.sock` (`awake`, `screen off`, `screen on`, `release`, `sleep`; held for as long as the connection is open). On a Gizlet OS without it, the locked screen is drawn black with the backlight on, and the handheld sleeps after its idle time.
+
+## Develop
+
+| Tool | Version | For |
+| --- | --- | --- |
+| Rust | 1.88 or newer | Everything |
+| CMake and a C compiler | | The desktop raylib that `raylib-sys` builds |
+| GStreamer 1.x with base, good and libav plugins | | Playback on a computer (`brew install gstreamer`, or `apt install gstreamer1.0-plugins-good gstreamer1.0-libav`) |
+| zig | 0.17.1 | The device build |
+| Python | 3.11 or newer, or `uv` | Packaging (`PYTHON` names another interpreter) |
+| ffmpeg | | `tools/make-samples.py` and `tools/normalize.py` |
+
+```sh
+./scripts/dev.sh run      # desktop window; fetches PDFium into vendor/ first
+./scripts/dev.sh build
+./scripts/dev.sh test     # unit tests without raylib, then the UI build
+GIZLET_RAYLIB_LIB=/path/to/gizlet-os/bazel-bin/runtime ./scripts/dev.sh package
+```
+
+`package` writes `dist/io.gizlet.shelf-<version>-aarch64-unknown-linux-gnu-lite.gzl` with `bin/shelf`, PDFium in `lib/`, the fonts and every license. Build runtime 1's raylib in a [gizlet/os](https://github.com/gizlet/os) checkout with `bazel build --config=r36s //runtime:raylib`. Install on a handheld with `gizlet install shelf.gzl`.
+
+Try it on a computer with generated content:
+
+```sh
+python3 tools/make-samples.py                 # samples/library
+SHELF_TF2=$PWD/samples/library ./scripts/dev.sh run
+```
+
+| Variable | Effect |
+| --- | --- |
+| `GIZLET_SAVE_DIR` | The profile's save folder (`./save` by default) |
+| `GIZLET_LANG` | `zh-CN` for Chinese |
+| `SHELF_TF2` | A folder to treat as the TF2 card |
+| `SHELF_WINDOW` | Window size, such as `1280x960` |
+| `SHELF_SCRIPT`, `SHELF_CAPTURE` | Scripted presses (`A A Right Y wait:6 A*2.2`) and a PNG written when they end; `tools/screenshots.sh` uses them |
+| `SHELF_PDFIUM`, `SHELF_GST_LIB` | Where to load PDFium and GStreamer from |
+| `GIZLET_POWER_SOCKET` | Another power service socket, for tests |
+| `SHELF_MOUNTINFO`, `SHELF_SYSFS` | Replace `/proc/self/mountinfo` and `/sys` when finding the TF2 card |
+
+`cargo run --no-default-features --example probe -- FILE` checks PDF rendering or playback without the UI, also on a handheld through `gizlet-run`.
+
+Shelf ships only for Gizlet OS. On Windows and macOS it would need GStreamer and PDFium installed beside it, so the desktop Launchers get no package yet; the desktop build is for development.
+
+## Save folder
+
+| File | Holds |
+| --- | --- |
+| `settings.ini` | Library folder (`tf2` follows the card), screen-off delay, bedtime timer |
+| `library.jsonl` | The library index: a header, then one item per line with its files' content IDs. Rebuilt from the folder at any time; missing items stay, marked `missing` |
+| `progress.jsonl` | Reading events, appended (`open`, `pos` every 10 s, `done`); compacted into `snap` lines past 512 KiB |
+| `state.json` | The progress folded per item, written at start and exit |
+| `cache/` | Cover pictures; safe to delete |
+
+## Key files
+
+| Path | What |
+| --- | --- |
+| `src/library.rs` | The folder format: items, page audio names, `book.json` |
+| `src/index.rs`, `src/id.rs` | The library index, quick and full scans, content IDs, missing and offline items |
+| `src/progress.rs` | The progress log and its records |
+| `src/gst.rs`, `src/pdf.rs` | GStreamer and PDFium, loaded at run time |
+| `src/power.rs`, `src/volume.rs` | The power service client and the system volume |
+| `src/ui/` | Screens: `home`, `reader`, `playback`, `video`, `lock`, `picker` |
+| `tools/` | Library checker and converter, sample library, screenshots |
+| `examples/art.rs` | Draws `store/icon.png` and `store/cover.png` |
+
+## License
+
+MIT, see [LICENSE](LICENSE). Code adapted from Emulation Center and Overeaten, the fonts and PDFium carry their own notices: see [NOTICE.md](NOTICE.md) and [ASSETS.md](ASSETS.md).

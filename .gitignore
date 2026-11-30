@@ -1,0 +1,9 @@
+/target/
+/dist/
+/save/
+/vendor/
+/samples/
+.DS_Store
+.idea/
+.vscode/
+__pycache__/

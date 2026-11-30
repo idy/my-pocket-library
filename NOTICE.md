@@ -1,0 +1,58 @@
+# Shelf: notices
+
+Shelf is free software under the MIT License (`LICENSE`, shipped as
+`licenses/shelf-MIT.txt`). Its source is at https://github.com/idy/shelf.
+
+Shelf contains no books, audio or video. It reads only the files on the
+user's own storage.
+
+## Code from other projects
+
+| Files | From | License |
+| --- | --- | --- |
+| `src/places.rs`, `src/ui/canvas.rs`, `src/ui/text.rs`, `src/ui/input.rs` | [Emulation Center](https://github.com/gizlet/emulation-center), Copyright (c) 2026 gizlet | MIT |
+| `scripts/package.sh`, `scripts/pack.py`, `scripts/zig-cc` | [Overeaten](https://github.com/gizlet/overeaten), Copyright (c) 2026 gizlet | MIT |
+
+The MIT License of those projects:
+
+> Permission is hereby granted, free of charge, to any person obtaining a copy
+> of this software and associated documentation files (the "Software"), to deal
+> in the Software without restriction, including without limitation the rights
+> to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+> copies of the Software, and to permit persons to whom the Software is
+> furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all
+> copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+> IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+> FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+> LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+> OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+> SOFTWARE.
+
+## Fonts
+
+The fonts are the ones the Gizlet Launcher uses, unmodified.
+
+| Font | License | File |
+| --- | --- | --- |
+| Inter | SIL Open Font License 1.1 | `licenses/Inter-OFL.txt` |
+| Space Grotesk | SIL Open Font License 1.1 | `licenses/SpaceGrotesk-OFL.txt` |
+| Droid Sans Fallback | Apache License 2.0 | `licenses/DroidSansFallback-LICENSE.txt` |
+
+## PDFium
+
+The package carries `lib/libpdfium.so`, PDFium as built by
+[pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) (release
+`chromium/8193`), unmodified. PDFium is under the BSD-3-Clause and Apache 2.0
+licenses; it and the libraries built into it carry the notices in
+`licenses/pdfium/`.
+
+## Runtime
+
+The UI links raylib 6.0 (zlib license), and playback loads GStreamer and
+FFmpeg (LGPL), from Gizlet runtime 1, which is part of Gizlet OS and not
+included in this package.

@@ -1,0 +1,70 @@
+id = "io.gizlet.shelf"
+name = "Shelf"
+version = "0.1.0"
+kind = "app"
+category = "app"
+subcategories = ["education", "reading", "media"]
+description = "Picture books, textbooks, songs and videos from your own card, for children to read along, listen and watch. Pages turn with the audio, and listening locks the screen."
+color = "#2F7DD1"
+license = "MIT"
+runtime = 1
+icon = "store/icon.png"
+cover = "store/cover.png"
+screenshots = [
+    "store/screenshots/shelf.png",
+    "store/screenshots/reader.png",
+    "store/screenshots/listen.png",
+    "store/screenshots/unlock.png",
+    "store/screenshots/recent.png",
+    "store/screenshots/settings.png",
+]
+
+[names]
+zh-CN = "小书架"
+
+[descriptions]
+zh-CN = "读取你自己存储卡里的绘本、教材、儿歌和视频，让孩子边看边听、纯听或观看。绘本跟着朗读自动翻页，纯听时自动锁屏熄屏。"
+
+[about]
+en = "store/about.en.md"
+zh-CN = "store/about.zh-CN.md"
+
+[[controls]]
+button = "dpad"
+action = "Move, turn pages, scroll a page or seek"
+actions = { zh-CN = "移动、翻页、滚动页面或快进快退" }
+
+[[controls]]
+button = "a"
+action = "Open, or play and pause; hold to unlock"
+actions = { zh-CN = "打开，播放或暂停；长按解锁" }
+
+[[controls]]
+button = "b"
+action = "Back"
+actions = { zh-CN = "返回" }
+
+[[controls]]
+button = "x"
+action = "Options: display, speed, repeat, bedtime"
+actions = { zh-CN = "选项：显示方式、语速、单段循环、睡前定时" }
+
+[[controls]]
+button = "y"
+action = "Listen with the screen off"
+actions = { zh-CN = "纯听，自动熄屏" }
+
+[[controls]]
+button = "l"
+action = "Previous tab or track"
+actions = { zh-CN = "上一个标签或上一首" }
+
+[[controls]]
+button = "r"
+action = "Next tab or track"
+actions = { zh-CN = "下一个标签或下一首" }
+
+[[packages]]
+target = "aarch64-unknown-linux-gnu"
+tier = "lite"
+entry = "bin/shelf"

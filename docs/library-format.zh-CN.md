@@ -1,0 +1,101 @@
+# 书库格式
+
+[English](library-format.md)
+
+小书架只读取一个书库文件夹：默认是 TF2 存储卡，也可以在「设置」里选择任意文件夹。书库里的文件夹就是书架上看到的目录树，建议按孩子浏览的方式整理，例如「类别 / 系列 / 级别」。
+
+## 条目
+
+直接包含媒体文件的文件夹就是一个**条目**。条目上层的文件夹只负责分组；条目内部的子文件夹不会被读取；直接放在书库根目录的文件也不会被读取。
+
+| 条目 | 包含 | 打开后 |
+| --- | --- | --- |
+| 书 | 一个 PDF，或按数字命名的图片：`001.jpg`、`002.jpg`……（`.jpg`、`.jpeg`、`.png`） | 翻页阅读，每页配对应的音频 |
+| 专辑 | 只有音频文件 | 音轨列表 |
+| 视频集 | 视频文件，且没有页面 | 视频列表，按顺序连播 |
+
+`cover.jpg` 或 `cover.png` 是封面。没有封面时，书显示第一页，其他条目显示图标。
+
+## 页面音频
+
+文件名以 `pNNN` 开头的音频属于第 NNN 页。页码按 **PDF 文件里的顺序** 计算（文件的第一页就是第 1 页），不是书上印的页码。
+
+| 文件名 | 含义 |
+| --- | --- |
+| `p001.mp3` | 第 1 页 |
+| `p012-1.mp3`、`p012-2.mp3` | 第 12 页的第 1、2 段，按顺序播放 |
+| `p012-1 Let's talk.mp3` | 第 12 页第 1 段，标题「Let's talk」 |
+| `01 Hello song.mp3` | 普通音轨，标题「Hello song」 |
+
+`p` 大小写都可以，页码 1 到 4 位数字。普通音轨按自然顺序（`2` 在 `10` 前面）排在页面音轨之后。
+
+- **绘本**：每个有音频的页面只有一段，并且没有普通音轨时，按绘本处理：打开就朗读当前页，读完自动翻到下一页。
+- **教材**：其他情况按 A 播放当前页的音频，只能手动翻页。
+
+## book.json
+
+可选，放在条目文件夹里：
+
+```json
+{
+  "title": "三年级上册 Unit 1",
+  "series": "人教PEP",
+  "level": "三年级",
+  "kind": "textbook",
+  "auto_turn": false
+}
+```
+
+| 字段 | 作用 |
+| --- | --- |
+| `title` | 显示的名字，代替文件夹名 |
+| `series`、`level` | 随条目保存 |
+| `kind` | `picture` 跟着音频自动翻页；`textbook` 不自动翻页 |
+| `auto_turn` | `true` 或 `false`，覆盖上面的推断规则 |
+
+## 格式
+
+| 类型 | 支持 | 推荐 |
+| --- | --- | --- |
+| 音频 | MP3、AAC/ALAC（`.m4a`、`.aac`）、Vorbis 和 Opus（`.ogg`、`.opus`）、FLAC、WAV | MP3 128 kb/s，响度 -16 LUFS |
+| 视频 | MP4、MKV、WebM、MOV 封装的 H.264、HEVC、VP8、VP9 | H.264，不超过 854×480，AAC 音频，MP4 带 faststart |
+| 页面 | PDF、JPEG、PNG | 扫描版教材建议转成宽约 1280 像素的 JPEG 页 |
+
+不支持 WMA、WMV、RMVB、AVI、FLV。掌机用 CPU 解码视频：480p 流畅，720p 可能卡顿，1080p 跟不上。
+
+## 工具
+
+在电脑上运行，需要 Python 3；转码还需要 ffmpeg。
+
+```sh
+python3 tools/check-library.py /Volumes/TF2/English
+python3 tools/normalize.py ~/Downloads/English ~/Library-ready
+```
+
+`check-library.py` 按小书架的规则列出每个条目，并报告问题，例如音频对应的页码超出了书的页数。装了 ffprobe 时还会检查编码和视频尺寸。`normalize.py` 复制整个目录树，把音频转成 -16 LUFS 的 MP3，视频转成 480p 的 H.264 MP4，PDF、图片和 `book.json` 原样复制。
+
+## 示例
+
+```text
+English/
+├─ 绘本/RAZ/Level A/Big and Small/
+│  ├─ book.pdf
+│  ├─ p001.mp3 … p010.mp3
+│  └─ cover.jpg
+├─ 教材/人教PEP/三年级上册/Unit 1/
+│  ├─ book.pdf
+│  ├─ p002 Let's talk.mp3
+│  ├─ p003-1 Let's learn.mp3
+│  ├─ p003-2 Let's chant.mp3
+│  └─ book.json             {"kind": "textbook"}
+├─ 儿歌/Super Simple/
+│  ├─ 01 Hello.mp3 …
+│  └─ cover.jpg
+└─ 视频/Peppa/
+   ├─ S01E01.mp4 …
+   └─ cover.jpg
+```
+
+## 阅读进度
+
+阅读进度保存在掌机的 profile 里，不写进书库。每个条目按文件内容识别（大小加开头和结尾各 64 KiB），所以改名或移动后进度还在；删掉的书拷回来，会从上次的位置继续。「设置 → 重建书库」会重新读取所有文件；「更新书库」只读取新增和改动的文件。
