@@ -4,8 +4,8 @@
 //! back to its normal idle timer when Shelf exits or crashes.
 //!
 //! Lines to the service: `awake`, `screen off`, `screen on`, `release`,
-//! `sleep`. Lines from it: `power` (the power key, while the screen is off by
-//! request), `battery-low`, and `error MESSAGE`.
+//! `sleep`. Lines from it: `power` (the power key, while a locked screen
+//! holds it) and `battery-low`.
 
 #[cfg(unix)]
 use std::io::{Read, Write};
@@ -18,9 +18,11 @@ pub const SOCKET: &str = "/run/gizlet/power.sock";
 pub enum Hold {
     /// The device's own idle timer.
     None,
-    /// No dimming and no idle sleep, with the screen on.
+    /// No dimming and no idle sleep, with the screen on; the power key sleeps.
     Awake,
-    /// No sleep, with the backlight off.
+    /// A locked screen lit: no sleep, and the power key comes to the app.
+    Lit,
+    /// A locked screen dark: no sleep, the backlight off, the power key the app's.
     ScreenOff,
 }
 
@@ -105,8 +107,8 @@ impl Power {
         }
         let line = match (self.hold, hold) {
             (_, Hold::None) => "release",
-            (Hold::ScreenOff, Hold::Awake) => "screen on",
             (_, Hold::Awake) => "awake",
+            (_, Hold::Lit) => "screen on",
             (_, Hold::ScreenOff) => "screen off",
         };
         if self.send(line) || hold == Hold::None {
@@ -178,12 +180,13 @@ mod tests {
         power.set(Hold::Awake);
         power.set(Hold::Awake);
         power.set(Hold::ScreenOff);
+        power.set(Hold::Lit);
         power.set(Hold::Awake);
         power.set(Hold::None);
         let (mut conn, _) = listener.accept().unwrap();
         let reader = std::io::BufReader::new(conn.try_clone().unwrap());
-        let lines: Vec<String> = reader.lines().take(4).map(Result::unwrap).collect();
-        assert_eq!(lines, ["awake", "screen off", "screen on", "release"]);
+        let lines: Vec<String> = reader.lines().take(5).map(Result::unwrap).collect();
+        assert_eq!(lines, ["awake", "screen off", "screen on", "awake", "release"]);
         conn.write_all(b"power\nbattery-").unwrap();
         std::thread::sleep(std::time::Duration::from_millis(50));
         assert_eq!(power.events(), [PowerEvent::PowerKey]);

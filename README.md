@@ -35,7 +35,7 @@ A and B follow the Launcher's swap setting (`GIZLET_SWAP_AB`). The UI is in Engl
 
 ## Requirements on the handheld
 
-Gizlet OS with runtime 1, which carries raylib and GStreamer with FFmpeg's decoders. Keeping the screen off while playing, and keeping the handheld from its idle sleep while a video or book audio plays, use the power service's `/run/gizlet/power.sock` (`awake`, `screen off`, `screen on`, `release`, `sleep`; held for as long as the connection is open). On a Gizlet OS without it, the locked screen is drawn black with the backlight on, and the handheld sleeps after its idle time.
+Gizlet OS with runtime 1, which carries raylib and GStreamer with FFmpeg's decoders. Keeping the screen off while playing, and keeping the handheld from its idle sleep while a video or book audio plays, use the power service's `/run/gizlet/power.sock` (`awake`, `screen off`, `screen on`, `release`, `sleep`; held for as long as the connection is open), added in [gizlet/os#91](https://github.com/gizlet/os/pull/91). On a Gizlet OS without it, the locked screen is drawn black with the backlight on, and the handheld sleeps after its idle time.
 
 ## Develop
 

@@ -80,7 +80,7 @@ impl Lock {
     pub fn hold(&self, playing: bool) -> Hold {
         match (self.locked, self.dark(), playing) {
             (true, true, true) => Hold::ScreenOff,
-            (true, false, _) => Hold::Awake,
+            (true, false, _) => Hold::Lit,
             (false, _, true) => Hold::Awake,
             _ => Hold::None,
         }
