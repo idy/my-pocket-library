@@ -1,4 +1,4 @@
-Shelf turns your own card of English picture books, textbooks, songs and videos into a bookshelf a child can use alone.
+My Pocket Library turns your own card of English picture books, textbooks, songs and videos into a bookshelf a child can use alone.
 
 ## Read along
 
@@ -14,4 +14,4 @@ Videos play full screen, one after another, and remember where they stopped.
 
 ## Your library
 
-Shelf brings no content and never goes online. It reads one folder, the TF2 card by default: each folder of files is a book, an album or a video set, and audio named `p001.mp3` belongs to page 1. Reading progress, time spent and finished books are kept per profile, and stay even when files are moved, renamed or deleted. The library format and tools to check and convert files are in the repository's `docs/library-format.md`.
+My Pocket Library brings no content and never goes online. It reads one folder, the TF2 card by default: each folder of files is a book, an album or a video set, and audio named `p001.mp3` belongs to page 1. Reading progress, time spent and finished books are kept per profile, and stay even when files are moved, renamed or deleted. The library format and tools to check and convert files are in the repository's `docs/library-format.md`.

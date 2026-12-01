@@ -1,4 +1,4 @@
-//! Shelf's logic, kept apart from the UI so it can be tested without a
+//! My Pocket Library's logic, kept apart from the UI so it can be tested without a
 //! display: the library folder and its format, content IDs, the library
 //! index, reading progress, settings, the TF2 card, and the players and PDF
 //! renderer it loads at run time.
@@ -19,7 +19,7 @@ pub mod volume;
 
 use std::path::PathBuf;
 
-/// Where Shelf keeps the profile's files: `GIZLET_SAVE_DIR`, or `./save`.
+/// Where My Pocket Library keeps the profile's files: `GIZLET_SAVE_DIR`, or `./save`.
 pub fn save_dir() -> PathBuf {
     std::env::var_os("GIZLET_SAVE_DIR").map(Into::into).unwrap_or_else(|| "save".into())
 }

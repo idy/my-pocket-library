@@ -2,7 +2,7 @@
 
 [English](library-format.md)
 
-小书架只读取一个书库文件夹：默认是 TF2 存储卡，也可以在「设置」里选择任意文件夹。书库里的文件夹就是书架上看到的目录树，建议按孩子浏览的方式整理，例如「类别 / 系列 / 级别」。
+「我的口袋图书馆」只读取一个书库文件夹：默认是 TF2 存储卡，也可以在「设置」里选择任意文件夹。书库里的文件夹就是书架上看到的目录树，建议按孩子浏览的方式整理，例如「类别 / 系列 / 级别」。
 
 ## 条目
 
@@ -65,7 +65,7 @@
 
 ## 工具
 
-用 [rebuild-library.py](../tools/README.md) 扫描混杂的下载目录并生成新的小书架书库。支持预览整理计划，也可以用 JSON 指定文件归属和页码。
+用 [rebuild-library.py](../tools/README.md) 扫描混杂的下载目录并生成新的「我的口袋图书馆」书库。支持预览整理计划，也可以用 JSON 指定文件归属和页码。
 
 在电脑上运行，需要 Python 3；转码还需要 ffmpeg。
 
@@ -74,7 +74,7 @@ python3 tools/check-library.py /Volumes/TF2/English
 python3 tools/normalize.py ~/Downloads/English ~/Library-ready
 ```
 
-`check-library.py` 按小书架的规则列出每个条目，并报告问题，例如音频对应的页码超出了书的页数。装了 ffprobe 时还会检查编码和视频尺寸。`normalize.py` 复制整个目录树，把音频转成 -16 LUFS 的 MP3，视频转成 480p 的 H.264 MP4，PDF、图片和 `book.json` 原样复制。
+`check-library.py` 按「我的口袋图书馆」的规则列出每个条目，并报告问题，例如音频对应的页码超出了书的页数。装了 ffprobe 时还会检查编码和视频尺寸。`normalize.py` 复制整个目录树，把音频转成 -16 LUFS 的 MP3，视频转成 480p 的 H.264 MP4，PDF、图片和 `book.json` 原样复制。
 
 ## 示例
 

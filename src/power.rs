@@ -1,7 +1,7 @@
 //! Asks Gizlet OS's power service to keep the handheld awake and to turn the
 //! screen off without sleeping, through `/run/gizlet/power.sock`. Each
 //! request holds for as long as the connection is open, so the device goes
-//! back to its normal idle timer when Shelf exits or crashes.
+//! back to its normal idle timer when My Pocket Library exits or crashes.
 //!
 //! Lines to the service: `awake`, `screen off`, `screen on`, `release`,
 //! `sleep`. Lines from it: `power` (the power key, while a locked screen

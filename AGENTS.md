@@ -1,4 +1,4 @@
-# Shelf
+# My Pocket Library
 
 A Gizlet app for children to read along, listen to and watch their own English books, audio and video from a local folder. Setup, controls, and key files are in [README.md](README.md).
 
@@ -26,7 +26,7 @@ Run these from the repository root. `./scripts/dev.sh test` must pass before eac
 
 ## Project rules
 
-- Shelf never downloads or links to content. It reads the user's own folder and writes only to the save folder.
+- My Pocket Library never downloads or links to content. It reads the user's own folder and writes only to the save folder.
 - Keep the save files compatible: `progress.jsonl` is append-only and never drops a record; `library.jsonl` can always be rebuilt. Item IDs are content IDs (`src/id.rs`); changing how they are computed loses every profile's progress.
 - The library format is documented in `docs/library-format.md` and `docs/library-format.zh-CN.md`; change both with `src/library.rs` and `tools/check-library.py`.
 - Load GStreamer and PDFium at run time; do not link them.

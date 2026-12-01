@@ -1,4 +1,4 @@
-//! Shelf: picture books, textbooks, audio and video from a local folder,
+//! My Pocket Library: picture books, textbooks, audio and video from a local folder,
 //! for children on Gizlet handhelds.
 
 mod ui;
@@ -6,7 +6,7 @@ mod ui;
 use raylib_sys as ffi;
 
 fn main() {
-    let title = std::ffi::CString::new("Shelf").unwrap();
+    let title = std::ffi::CString::new("My Pocket Library").unwrap();
     let window = std::env::var("SHELF_WINDOW").ok().and_then(|s| {
         let (w, h) = s.split_once('x')?;
         Some((w.parse().ok()?, h.parse().ok()?))

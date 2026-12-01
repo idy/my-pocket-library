@@ -1,9 +1,9 @@
-# Shelf: notices
+# My Pocket Library: notices
 
-Shelf is free software under the MIT License (`LICENSE`, shipped as
-`licenses/shelf-MIT.txt`). Its source is at https://github.com/idy/shelf.
+My Pocket Library is free software under the MIT License (`LICENSE`, shipped as
+`licenses/shelf-MIT.txt`). Its source is at https://github.com/idy/my-pocket-library.
 
-Shelf contains no books, audio or video. It reads only the files on the
+My Pocket Library contains no books, audio or video. It reads only the files on the
 user's own storage.
 
 ## Code from other projects

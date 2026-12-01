@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Checks a Shelf library folder before it goes on the card.
+"""Checks a library for My Pocket Library folder before it goes on the card.
 
     python3 tools/check-library.py LIBRARY [--strict]
 
-Lists every item the way Shelf will read it (book, album or video set, with
+Lists every item the way My Pocket Library will read it (book, album or video set, with
 its pages and the audio bound to them) and reports problems: audio for pages
 a book lacks, extra PDFs, unreadable book.json, loose files, unsupported
 files. With ffprobe on PATH it also checks codecs and video sizes. Exits 1
@@ -85,7 +85,7 @@ def check_item(root, folder, files, report):
     known = set(pdfs + pages + covers + audio + videos + ["book.json"])
     for n in names:
         if n not in known:
-            report.warn(f"{rel}/{n}", "not a file Shelf reads; ignored")
+            report.warn(f"{rel}/{n}", "not a file My Pocket Library reads; ignored")
 
     meta = {}
     if "book.json" in names:

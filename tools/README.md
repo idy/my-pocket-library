@@ -1,4 +1,4 @@
-# Rebuild a Shelf library
+# Rebuild a library for My Pocket Library
 
 Run from the repository root with Python 3.9 or newer and FFmpeg. `DEST` must be a new directory outside `SOURCE`. The original files stay in place. Both `--dry-run` and `--hints` are optional.
 
@@ -49,4 +49,4 @@ Paths use `/` and are relative to the source in `ignore` and `files` values, and
 }
 ```
 
-Each hinted directory must follow Shelf's item structure. Use the source extension in the hint. Transcoding changes the extension to `.mp3` or `.mp4` as appropriate. Page numbers refer to the document or image sequence, starting at 1. For instance, `p003` refers to the third PDF page, including any cover or front matter. A source file may appear in more than one hinted item if you want to reuse it.
+Each hinted directory must follow My Pocket Library's item structure. Use the source extension in the hint. Transcoding changes the extension to `.mp3` or `.mp4` as appropriate. Page numbers refer to the document or image sequence, starting at 1. For instance, `p003` refers to the third PDF page, including any cover or front matter. A source file may appear in more than one hinted item if you want to reuse it.

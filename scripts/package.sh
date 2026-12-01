@@ -1,5 +1,5 @@
 #!/bin/sh
-# scripts/package.sh [TARGET]: builds Shelf for aarch64 Gizlet OS and writes
+# scripts/package.sh [TARGET]: builds My Pocket Library for aarch64 Gizlet OS and writes
 # dist/io.gizlet.shelf-<version>-aarch64-unknown-linux-gnu-lite.gzl, with the
 # app folder beside it in dist/shelf.
 #
@@ -14,7 +14,7 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 target=aarch64-unknown-linux-gnu
 if [ $# -gt 0 ] && [ "$1" != "$target" ]; then
-    echo "Shelf is packaged for $target only: it plays through Gizlet runtime 1's GStreamer" >&2
+    echo "My Pocket Library is packaged for $target only: it plays through Gizlet runtime 1's GStreamer" >&2
     exit 1
 fi
 out=$root/dist/shelf

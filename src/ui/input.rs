@@ -48,7 +48,7 @@ pub struct Controls {
     held: [f32; 13],
     pressed: [bool; 13],
     /// Some button other than volume was pressed this frame, including ones
-    /// Shelf does not use.
+    /// My Pocket Library does not use.
     any: bool,
     script: Script,
     #[cfg(all(target_os = "linux", feature = "gizlet-os"))]

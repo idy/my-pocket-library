@@ -2,7 +2,7 @@
 # scripts/fetch-pdfium.sh [PLATFORM [DEST]]: downloads the pinned PDFium build
 # from bblanchon/pdfium-binaries, checks its SHA-256 and unpacks it to DEST
 # (vendor/pdfium for this computer by default). PLATFORM is linux-arm64,
-# mac-arm64 or mac-x64. Shelf loads lib/libpdfium.* at run time.
+# mac-arm64 or mac-x64. My Pocket Library loads lib/libpdfium.* at run time.
 set -eu
 release=chromium/8193
 root=$(cd "$(dirname "$0")/.." && pwd)

@@ -1,6 +1,6 @@
 [package]
 name = "shelf"
-description = "Shelf: picture books, textbooks, audio and video from a local folder, for children on Gizlet handhelds."
+description = "My Pocket Library: picture books, textbooks, audio and video from a local folder, for children on Gizlet handhelds."
 version = "0.1.0"
 edition = "2021"
 license = "MIT"

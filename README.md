@@ -1,6 +1,6 @@
-# Shelf · 小书架
+# My Pocket Library · 我的口袋图书馆
 
-Shelf is a Gizlet app for children learning English from their own files: picture books, textbooks, songs and videos on the handheld's card. It reads along, listens with the screen off, and plays videos, and it keeps each profile's reading progress. It brings no content and never goes online.
+My Pocket Library is a Gizlet app for children learning English from their own files: picture books, textbooks, songs and videos on the handheld's card. It reads along, listens with the screen off, and plays videos, and it keeps each profile's reading progress. It brings no content and never goes online.
 
 <p align="center">
   <img src="store/screenshots/shelf.png" width="48%" alt="The shelf, browsing a folder of picture books">&nbsp;
@@ -20,9 +20,9 @@ Shelf is a Gizlet app for children learning English from their own files: pictur
 
 ## Convert a folder with an agent
 
-Give a coding agent that can open GitHub URLs the [Shelf library skill](https://github.com/idy/shelf/tree/main/skill/shelf-library). It previews the layout, uses optional JSON hints, and builds and checks a new library from your local files.
+Give a coding agent that can open GitHub URLs the [library skill](https://github.com/idy/my-pocket-library/tree/main/skill/shelf-library). It previews the layout, uses optional JSON hints, and builds and checks a new library from your local files.
 
-> 用 https://github.com/idy/shelf/tree/main/skill/shelf-library 这个 skill 将我的目录 `./xxx` 转换为 Shelf 的格式。
+> 用 https://github.com/idy/my-pocket-library/tree/main/skill/shelf-library 这个 skill 将我的目录 `./xxx` 转换为「我的口袋图书馆」的格式。
 
 This example writes to `./xxx-shelf` next to `./xxx`. You can specify a different output path or provide a hints JSON file in the same request. See the [manual commands and hints format](tools/README.md) if you prefer to run the tools yourself.
 
@@ -85,7 +85,7 @@ SHELF_TF2=$PWD/samples/library ./scripts/dev.sh run
 
 `cargo run --no-default-features --example probe -- FILE` checks PDF rendering or playback without the UI, also on a handheld through `gizlet-run`.
 
-Shelf ships only for Gizlet OS. On Windows and macOS it would need GStreamer and PDFium installed beside it, so the desktop Launchers get no package yet; the desktop build is for development.
+My Pocket Library ships only for Gizlet OS. On Windows and macOS it would need GStreamer and PDFium installed beside it, so the desktop Launchers get no package yet; the desktop build is for development.
 
 ## Save folder
 

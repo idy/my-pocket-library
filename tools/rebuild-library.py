@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rebuild a Shelf library from a folder of mixed media."""
+"""Rebuild a library for My Pocket Library from a folder of mixed media."""
 
 import argparse
 import json
@@ -189,7 +189,7 @@ def rename_paths(paths, rules):
             name = pattern.sub(replacement, name)
         directory = relative(name)
         if len(directory.parts) > MAX_DEPTH or any(portable(part) != part for part in directory.parts):
-            raise ValueError(f"invalid renamed Shelf item path: {directory}")
+            raise ValueError(f"invalid renamed My Pocket Library item path: {directory}")
         key = tuple(map(path_key, directory.parts))
         if key in occupied:
             raise ValueError(f"rename rules produced a duplicate item: {directory}")
@@ -208,7 +208,7 @@ def add_hints(layout, hints, available):
             raise ValueError("each item hint needs path and files, and optionally metadata")
         directory = relative(hint.get("path"))
         if len(directory.parts) > MAX_DEPTH or any(portable(part) != part for part in directory.parts):
-            raise ValueError(f"invalid Shelf item path: {directory}")
+            raise ValueError(f"invalid My Pocket Library item path: {directory}")
         files = hint.get("files")
         if not isinstance(files, dict) or not files:
             raise ValueError(f"{directory}: files must map output filenames to source paths")
@@ -237,7 +237,7 @@ def add_hints(layout, hints, available):
                 or (kinds["video"] and kinds["album"])
                 or (kinds["page audio"] and not has_pages)
                 or not (has_pages or kinds["album"] or kinds["video"])):
-            raise ValueError(f"{directory}: files do not form one Shelf book, album or video set")
+            raise ValueError(f"{directory}: files do not form one My Pocket Library book, album or video set")
         kind = "book" if has_pages else "video" if kinds["video"] else "album"
         item = layout.item(directory.parent, directory.name, kind)
         if item.directory.as_posix() != directory.as_posix():
@@ -399,7 +399,7 @@ def add_auto_items(layout, folders, skipped, source):
                     skipped[media.metadata.as_posix()] = f"invalid metadata: {error}"
         for path in folders[folder]:
             if path not in used:
-                skipped.setdefault(path.as_posix(), "no Shelf item uses this file")
+                skipped.setdefault(path.as_posix(), "no My Pocket Library item uses this file")
     return pairs
 
 

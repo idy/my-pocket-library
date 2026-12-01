@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Builds a small sample library from generated content only: PDFs drawn
-here, tones and test patterns from ffmpeg. It shows every layout Shelf reads
+here, tones and test patterns from ffmpeg. It shows every layout My Pocket Library reads
 and is what the screenshots and checks use.
 
     python3 tools/make-samples.py [DEST]   (samples/library by default)

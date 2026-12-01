@@ -1,5 +1,5 @@
 //! Draws the Store art: `store/icon.png` (1024×1024) and `store/cover.png`
-//! (1920×1080), a shelf of books with a play button, in Shelf's colours.
+//! (1920×1080), a shelf of books with a play button, in My Pocket Library's colours.
 //!
 //!     cargo run --example art
 
@@ -92,15 +92,28 @@ fn main() {
         let cjk = CString::new("assets/fonts/DroidSansFallbackFull.ttf").unwrap();
         let mut latin: Vec<i32> = (32..127).collect();
         let title_font = ffi::LoadFontEx(bold.as_ptr(), 220, latin.as_mut_ptr(), latin.len() as i32);
-        let mut han: Vec<i32> = "小书架看读听".chars().map(|c| c as i32).collect();
+        let mut han: Vec<i32> = "我的口袋图书馆看读听".chars().map(|c| c as i32).collect();
         let cjk_font = ffi::LoadFontEx(cjk.as_ptr(), 150, han.as_mut_ptr(), han.len() as i32);
         ffi::SetTextureFilter(title_font.texture, ffi::TextureFilter::TEXTURE_FILTER_BILINEAR as i32);
         ffi::SetTextureFilter(cjk_font.texture, ffi::TextureFilter::TEXTURE_FILTER_BILINEAR as i32);
         let white = rgb(0xffffff);
-        let name = CString::new("Shelf").unwrap();
-        ffi::DrawTextEx(title_font, name.as_ptr(), Vector2 { x: 140.0, y: 330.0 }, 220.0, 2.0, white);
-        let zh = CString::new("小书架").unwrap();
-        ffi::DrawTextEx(cjk_font, zh.as_ptr(), Vector2 { x: 150.0, y: 580.0 }, 150.0, 8.0, PLAY);
+        let room = 790.0;
+        let fit = |font: ffi::Font, text: &CString, size: f32, spacing: f32| {
+            let width = ffi::MeasureTextEx(font, text.as_ptr(), size, spacing).x;
+            size.min(size * room / width)
+        };
+        let lines = [CString::new("My Pocket").unwrap(), CString::new("Library").unwrap()];
+        let title_size = fit(title_font, &lines[0], 200.0, 2.0);
+        let zh = CString::new("我的口袋图书馆").unwrap();
+        let zh_size = fit(cjk_font, &zh, 120.0, 8.0);
+        let line = title_size * 0.95;
+        let gap = 36.0;
+        let mut y = 540.0 - (line * 2.0 + gap + zh_size) / 2.0;
+        for text in &lines {
+            ffi::DrawTextEx(title_font, text.as_ptr(), Vector2 { x: 140.0, y }, title_size, 2.0, white);
+            y += line;
+        }
+        ffi::DrawTextEx(cjk_font, zh.as_ptr(), Vector2 { x: 146.0, y: y + gap }, zh_size, 8.0, PLAY);
         ffi::EndTextureMode();
         export(cover, "store/cover.png");
         ffi::CloseWindow();

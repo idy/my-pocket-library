@@ -2,7 +2,7 @@
 
 [简体中文](library-format.zh-CN.md)
 
-Shelf reads one library folder: the TF2 card by default, or any folder chosen
+My Pocket Library reads one library folder: the TF2 card by default, or any folder chosen
 in Settings. Its folders are the shelf's own tree, so organise them the way a
 child should browse, for example by kind, series and level.
 
@@ -77,7 +77,7 @@ CPU: 480p plays smoothly, 720p may stutter, 1080p does not keep up.
 
 ## Tools
 
-Use [rebuild-library.py](../tools/README.md) to scan a folder of mixed downloads and create a new Shelf library. You can preview its plan and provide JSON hints for file and page assignments.
+Use [rebuild-library.py](../tools/README.md) to scan a folder of mixed downloads and create a new library for My Pocket Library. You can preview its plan and provide JSON hints for file and page assignments.
 
 Run these on a computer with Python 3 and, for converting, ffmpeg.
 
@@ -86,7 +86,7 @@ python3 tools/check-library.py /Volumes/TF2/English
 python3 tools/normalize.py ~/Downloads/English ~/Library-ready
 ```
 
-`check-library.py` lists each item as Shelf will read it and reports
+`check-library.py` lists each item as My Pocket Library will read it and reports
 mistakes, such as audio for a page the book lacks. With ffprobe installed it
 also checks codecs and video sizes. `normalize.py` copies a folder tree,
 converting audio to MP3 at -16 LUFS and video to 480p H.264 MP4, and copies

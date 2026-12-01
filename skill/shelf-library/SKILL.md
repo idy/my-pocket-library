@@ -1,20 +1,20 @@
 ---
 name: shelf-library
-description: Organize and convert a local folder of books, page images, audio, or video into a Shelf library. Use when asked to import mixed downloads into idy/shelf, clean up a Shelf folder layout, or rebuild a library with optional JSON hints.
+description: Organize and convert a local folder of books, page images, audio, or video into a library for My Pocket Library. Use when asked to import mixed downloads into idy/my-pocket-library, clean up a My Pocket Library folder layout, or rebuild a library with optional JSON hints.
 ---
 
-# Build a Shelf library
+# Build a library for My Pocket Library
 
 ## Set up
 
 Resolve the source, destination, and any hints JSON relative to the user's working directory before locating the tools. Use a new destination outside the source. If none is specified, use a sibling named `<source-name>-shelf`, with a numeric suffix if that path is taken. If the user explicitly names an existing destination, ask for a new path.
 
-Use an available `idy/shelf` checkout containing `tools/rebuild-library.py` and `tools/check-library.py`. When invoked from a GitHub URL or a standalone install without a checkout, clone the official repository into a temporary directory:
+Use an available `idy/my-pocket-library` checkout containing `tools/rebuild-library.py` and `tools/check-library.py`. When invoked from a GitHub URL or a standalone install without a checkout, clone the official repository into a temporary directory:
 
 ```sh
 scratch=$(mktemp -d)
 shelf_root="$scratch/shelf"
-git clone --depth 1 https://github.com/idy/shelf.git "$shelf_root"
+git clone --depth 1 https://github.com/idy/my-pocket-library.git "$shelf_root"
 ```
 
 Set `shelf_root` to the checkout's absolute path. Read `tools/README.md` for options and the hints schema, and `docs/library-format.md` for the layout. Use Python 3.9 or newer. FFmpeg is needed for transcoding and `ffprobe` for checking codecs and dimensions. Keep the user's media and reports local.

@@ -1,4 +1,4 @@
-//! Shelf's text in English and Simplified Chinese, chosen from `GIZLET_LANG`.
+//! My Pocket Library's text in English and Simplified Chinese, chosen from `GIZLET_LANG`.
 
 use std::sync::OnceLock;
 
@@ -36,7 +36,7 @@ pub fn t(key: &'static str) -> &'static str {
 
 pub fn text(lang: Lang, key: &'static str) -> &'static str {
     let (en, zh) = match key {
-        "app" => ("Shelf", "小书架"),
+        "app" => ("My Pocket Library", "我的口袋图书馆"),
         "shelf" => ("Shelf", "书架"),
         "recent" => ("Recent", "最近"),
         "settings" => ("Settings", "设置"),

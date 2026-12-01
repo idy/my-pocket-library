@@ -1,5 +1,5 @@
 id = "io.gizlet.shelf"
-name = "Shelf"
+name = "My Pocket Library"
 version = "0.1.0"
 kind = "app"
 category = "app"
@@ -20,7 +20,7 @@ screenshots = [
 ]
 
 [names]
-zh-CN = "小书架"
+zh-CN = "我的口袋图书馆"
 
 [descriptions]
 zh-CN = "读取你自己存储卡里的绘本、教材、儿歌和视频，让孩子边看边听、纯听或观看。绘本跟着朗读自动翻页，纯听时自动锁屏熄屏。"
