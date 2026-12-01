@@ -16,7 +16,7 @@ def audio_gain(source):
             "-map", "0:a:0", "-af", "aformat=channel_layouts=stereo,ebur128=peak=sample:framelog=verbose",
             "-f", "null", "-",
         ],
-        capture_output=True, text=True,
+        capture_output=True, encoding="utf-8", errors="replace",
     )
     if result.returncode:
         raise ValueError(f"could not measure audio in {source}: {result.stderr.strip()[-500:]}")
@@ -65,7 +65,7 @@ def transcode(source, output, kind, *, bitrate=96, height=720, encoder="software
                 "-map_metadata", "-1", *output_options, "-af", audio_filter, "-ar", "44100",
                 "-ac", "2", "-b:a", f"{bitrate}k", str(temporary_output),
             ],
-            capture_output=True, text=True,
+            capture_output=True, encoding="utf-8", errors="replace",
         )
         if result.returncode == 0:
             os.replace(temporary_output, output)
