@@ -65,6 +65,8 @@
 
 ## 工具
 
+用 [rebuild-library.py](../tools/README.md) 扫描混杂的下载目录并生成新的小书架书库。支持预览整理计划，也可以用 JSON 指定文件归属和页码。
+
 在电脑上运行，需要 Python 3；转码还需要 ffmpeg。
 
 ```sh

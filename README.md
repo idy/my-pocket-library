@@ -99,7 +99,7 @@ Shelf ships only for Gizlet OS. On Windows and macOS it would need GStreamer and
 | `src/gst.rs`, `src/pdf.rs` | GStreamer and PDFium, loaded at run time |
 | `src/power.rs`, `src/volume.rs` | The power service client and the system volume |
 | `src/ui/` | Screens: `home`, `reader`, `playback`, `video`, `lock`, `picker` |
-| `tools/` | Library checker and converter, sample library, screenshots |
+| `tools/` | [Library rebuilder](tools/README.md), checker and converter, sample library, screenshots |
 | `examples/art.rs` | Draws `store/icon.png` and `store/cover.png` |
 
 ## License

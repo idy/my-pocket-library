@@ -13,7 +13,7 @@ Run these from the repository root. `./scripts/dev.sh test` must pass before eac
 | `./scripts/dev.sh test` | Runs the unit tests without raylib, then builds the UI |
 | `./scripts/dev.sh package` | Writes the `.gzl` packages declared in `gizlet.toml` to `dist/` |
 
-`python3 tools/check-library.py samples/library` checks the library rules against the generated samples; keep it in step with `src/library.rs`. `tools/screenshots.sh` recaptures `store/screenshots`.
+`python3 tools/check-library.py samples/library` checks the library rules against the generated samples. `python3 -m unittest discover -s tools` tests rebuilding messy folders against the checker. Keep both tools in step with `src/library.rs`. `tools/screenshots.sh` recaptures `store/screenshots`.
 
 ## Gizlet rules
 
