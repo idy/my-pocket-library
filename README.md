@@ -32,7 +32,8 @@ This example writes to `./xxx-shelf` next to `./xxx`. You can specify a differen
 | --- | --- | --- |
 | D-pad | Arrows or WASD | Move; turn pages (Left/Right) and scroll (Up/Down) in a book; seek ±10 s while playing |
 | A | Enter, K or Space | Open; play or pause; hold 2 s to unlock |
-| B | Escape, J or Backspace | Back; quits from the shelf |
+| B | Escape, J or Backspace | Back within the library |
+| Fn | Close the window | Exit to the Launcher |
 | X | I or Tab | Options: display, speed, repeat, auto turn, bedtime |
 | Y | U | Listen with the screen locking |
 | L / R | Q / E | Switch tabs on the home screen; previous and next track |
