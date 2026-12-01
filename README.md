@@ -18,6 +18,14 @@ Shelf is a Gizlet app for children learning English from their own files: pictur
 - **Watch.** Full-screen video, continuing to the next and resuming where it stopped.
 - **Progress per profile.** Position, percentage, finished and how often, first and last opened, time spent in all and per mode, kept in the profile's save folder as an append-only log. Items are known by content, so progress follows renamed and moved files and survives deletion.
 
+## Convert a folder with an agent
+
+Give a coding agent that can open GitHub URLs the [Shelf library skill](https://github.com/idy/shelf/tree/main/skill/shelf-library). It previews the layout, uses optional JSON hints, and builds and checks a new library from your local files.
+
+> 用 https://github.com/idy/shelf/tree/main/skill/shelf-library 这个 skill 将我的目录 `./xxx` 转换为 Shelf 的格式。
+
+This example writes to `./xxx-shelf` next to `./xxx`. You can specify a different output path or provide a hints JSON file in the same request. See the [manual commands and hints format](tools/README.md) if you prefer to run the tools yourself.
+
 ## Controls
 
 | Handheld | Keyboard | Does |
@@ -100,6 +108,7 @@ Shelf ships only for Gizlet OS. On Windows and macOS it would need GStreamer and
 | `src/power.rs`, `src/volume.rs` | The power service client and the system volume |
 | `src/ui/` | Screens: `home`, `reader`, `playback`, `video`, `lock`, `picker` |
 | `tools/` | [Library rebuilder](tools/README.md), checker and converter, sample library, screenshots |
+| `skill/shelf-library/` | [Agent instructions](skill/shelf-library/SKILL.md) for organizing and converting a local library |
 | `examples/art.rs` | Draws `store/icon.png` and `store/cover.png` |
 
 ## License
