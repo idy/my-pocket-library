@@ -21,7 +21,6 @@ pub enum Nav {
     Stay,
     Push(Box<dyn Screen>),
     Pop,
-    Quit,
 }
 
 pub trait Screen {
@@ -338,12 +337,6 @@ impl App {
                     Some(below) => below.resume(ctx),
                     None => return false,
                 }
-            }
-            Nav::Quit => {
-                while let Some(mut old) = self.stack.pop() {
-                    old.close(ctx);
-                }
-                return false;
             }
         }
         self.draw();

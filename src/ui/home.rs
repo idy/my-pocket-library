@@ -104,9 +104,8 @@ impl Home {
         if i.pressed(Button::B) {
             if self.path.pop().is_some() {
                 self.focus.truncate(self.path.len() + 1);
-                return Nav::Stay;
             }
-            return Nav::Quit;
+            return Nav::Stay;
         }
         if n == 0 {
             return Nav::Stay;
@@ -150,9 +149,6 @@ impl Home {
         let records = ctx.progress.recent();
         let n = records.len();
         let i = &ctx.input;
-        if i.pressed(Button::B) {
-            return Nav::Quit;
-        }
         if n == 0 {
             return Nav::Stay;
         }
@@ -202,9 +198,6 @@ impl Home {
     fn settings_input(&mut self, ctx: &mut Ctx) -> Nav {
         let rows = self.settings_rows(ctx);
         let i = &ctx.input;
-        if i.pressed(Button::B) {
-            return Nav::Quit;
-        }
         if i.pressed(Button::Down) && self.settings_focus + 1 < rows.len() - 1 {
             self.settings_focus += 1;
         }
