@@ -10,9 +10,12 @@ import sys
 import tempfile
 import unicodedata
 from collections import Counter, defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from fnmatch import fnmatchcase
 from pathlib import Path
+
+from transcode import transcode
 
 AUDIO = {".mp3", ".m4a", ".aac", ".ogg", ".oga", ".opus", ".flac", ".wav"}
 VIDEO = {".mp4", ".m4v", ".mkv", ".webm", ".mov"}
@@ -156,15 +159,46 @@ def metadata(value):
 
 def load_hints(path):
     data = json.loads(path.read_text(encoding="utf-8")) if path else {}
-    if not isinstance(data, dict) or data.keys() - {"ignore", "items"}:
-        raise ValueError("hints must be an object with optional ignore and items lists")
+    if not isinstance(data, dict) or data.keys() - {"ignore", "items", "rename"}:
+        raise ValueError("hints must be an object with optional ignore, items and rename lists")
     patterns = data.get("ignore", [])
     items = data.get("items", [])
+    renames = data.get("rename", [])
     if not isinstance(patterns, list) or not all(isinstance(pattern, str) for pattern in patterns):
         raise ValueError("hint ignore must be a list of glob patterns")
     if not isinstance(items, list):
         raise ValueError("hint items must be a list")
-    return patterns, items
+    if not isinstance(renames, list):
+        raise ValueError("hint rename must be a list")
+    rules = []
+    for rule in renames:
+        if not isinstance(rule, dict) or rule.keys() != {"pattern", "replacement"} or not all(
+            isinstance(value, str) for value in rule.values()
+        ):
+            raise ValueError("each rename rule needs a pattern and a replacement")
+        rules.append((re.compile(rule["pattern"]), rule["replacement"]))
+    return patterns, items, rules
+
+
+def rename_paths(paths, rules):
+    renamed = {}
+    occupied = set()
+    for path in paths:
+        name = path.as_posix()
+        for pattern, replacement in rules:
+            name = pattern.sub(replacement, name)
+        directory = relative(name)
+        if len(directory.parts) > MAX_DEPTH or any(portable(part) != part for part in directory.parts):
+            raise ValueError(f"invalid renamed Shelf item path: {directory}")
+        key = tuple(map(path_key, directory.parts))
+        if key in occupied:
+            raise ValueError(f"rename rules produced a duplicate item: {directory}")
+        occupied.add(key)
+        renamed[path] = directory
+    for directory in renamed.values():
+        if any(tuple(map(path_key, parent.parts)) in occupied for parent in directory.parents):
+            raise ValueError(f"rename rules nested an item inside another item: {directory}")
+    return renamed
 
 
 def add_hints(layout, hints, available):
@@ -375,22 +409,98 @@ def write_json(path, data):
         target.write("\n")
 
 
-def rebuild(source, dest, items, report):
+def media_outputs(items, copy_media):
+    if copy_media:
+        return
+    for item in items:
+        normalized = {}
+        occupied = {
+            path_key(name) for name in item.files
+            if Path(name).suffix.lower() not in AUDIO | VIDEO
+        }
+        for name, origin in item.files.items():
+            path = Path(name)
+            suffix = path.suffix.lower()
+            if suffix in AUDIO:
+                name = free_name(path.stem, occupied, ".mp3")
+            elif suffix in VIDEO:
+                name = free_name(path.stem, occupied, ".mp4")
+            normalized[name] = origin
+        item.files = normalized
+
+
+def materialize(source, stage, items, args):
+    tasks = []
+    for item in items:
+        directory = stage / item.directory
+        directory.mkdir(parents=True, exist_ok=True)
+        for name, path in item.files.items():
+            output = directory / name
+            if output.exists():
+                continue
+            kind = media_kind(output)
+            if not args.copy_media and kind in {"album", "video"}:
+                tasks.append((source / path, output, "audio" if kind == "album" else "video"))
+            else:
+                with tempfile.TemporaryDirectory(dir=directory, prefix=".shelf-copy-") as temp:
+                    copy = Path(temp) / "media"
+                    shutil.copyfile(source / path, copy)
+                    copy.rename(output)
+        metadata_path = directory / "book.json"
+        if item.metadata and not metadata_path.exists():
+            with tempfile.TemporaryDirectory(dir=directory, prefix=".shelf-meta-") as temp:
+                metadata_copy = Path(temp) / "book.json"
+                write_json(metadata_copy, item.metadata)
+                metadata_copy.rename(metadata_path)
+    tasks.sort(key=lambda task: task[2])
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        pending = [
+            pool.submit(transcode, origin, output, kind, bitrate=args.audio_bitrate,
+                        height=args.video_height, encoder=args.video_encoder)
+            for origin, output, kind in tasks
+        ]
+        try:
+            for completed, task in enumerate(as_completed(pending), 1):
+                task.result()
+                if completed % 25 == 0 or completed == len(tasks):
+                    print(f"Transcoded {completed}/{len(tasks)} files", flush=True)
+        except BaseException:
+            for task in pending:
+                task.cancel()
+            raise
+
+
+def rebuild(source, dest, items, report, args):
     dest.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix=".shelf-stage-", dir=dest.parent) as temp:
-        stage = Path(temp) / "library"
-        stage.mkdir()
-        for item in items:
-            directory = stage / item.directory
-            directory.mkdir(parents=True)
-            for name, path in item.files.items():
-                shutil.copyfile(source / path, directory / name)
-            if item.metadata:
-                write_json(directory / "book.json", item.metadata)
-        write_json(stage / ".shelf-rebuild.json", report)
-        if os.path.lexists(dest):
-            raise ValueError(f"output already exists: {dest}")
-        stage.rename(dest)
+    if not args.resume:
+        with tempfile.TemporaryDirectory(prefix=".shelf-stage-", dir=dest.parent) as temp:
+            stage = Path(temp) / "library"
+            stage.mkdir()
+            finish_rebuild(source, dest, stage, items, report, args)
+        return
+    stage = dest.parent / f".{dest.name}.shelf-stage"
+    if os.path.lexists(stage) and (stage.is_symlink() or not stage.is_dir()):
+        raise ValueError(f"invalid resume directory: {stage}")
+    stage.mkdir(exist_ok=True)
+    finish_rebuild(source, dest, stage, items, report, args)
+
+
+def finish_rebuild(source, dest, stage, items, report, args):
+    plan_path = stage / ".shelf-rebuild.json"
+    if args.resume:
+        if plan_path.exists():
+            if json.loads(plan_path.read_text(encoding="utf-8")) != report:
+                raise ValueError(f"resume plan has changed: {stage}")
+        else:
+            if any(stage.iterdir()):
+                raise ValueError(f"resume directory already contains files: {stage}")
+            write_json(plan_path, report)
+    materialize(source, stage, items, args)
+    if not args.resume:
+        write_json(plan_path, report)
+    if os.path.lexists(dest):
+        raise ValueError(f"output already exists: {dest}")
+    stage.rename(dest)
 
 
 def main():
@@ -400,7 +510,15 @@ def main():
     parser.add_argument("--hints", type=Path, help="JSON with ignore globs and explicit items")
     parser.add_argument("--dry-run", action="store_true", help="scan and plan without copying files")
     parser.add_argument("--report", type=Path, help="also write the JSON plan to this new file")
+    parser.add_argument("--copy-media", action="store_true", help="keep source audio and video unchanged")
+    parser.add_argument("--video-height", type=int, choices=(480, 720), default=720)
+    parser.add_argument("--video-encoder", choices=("software", "videotoolbox"), default="software")
+    parser.add_argument("--audio-bitrate", type=int, choices=(64, 80, 96, 112, 128, 160, 192), default=96)
+    parser.add_argument("--jobs", type=int, default=2, help="parallel FFmpeg processes")
+    parser.add_argument("--resume", action="store_true", help="keep completed files for a retry with the same plan")
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
     try:
         source = args.source.expanduser().resolve(strict=True)
         requested_dest = args.dest.expanduser()
@@ -413,14 +531,23 @@ def main():
         report_path = args.report.expanduser().resolve() if args.report else None
         if report_path and (source in report_path.parents or dest in report_path.parents or report_path == dest):
             raise ValueError("--report must be outside SOURCE and DEST")
-        patterns, hints = load_hints(hint_path)
+        patterns, hints, renames = load_hints(hint_path)
         folders, skipped = scan(source, patterns, hint_path)
         layout = Layout()
         used = add_hints(layout, hints, {path for files in folders.values() for path in files})
         remaining = {folder: [path for path in files if path not in used] for folder, files in folders.items()}
         pairs = add_auto_items(layout, remaining, skipped, source)
+        directories = rename_paths((item.directory for item in layout.items), renames)
+        for item in layout.items:
+            item.directory = directories[item.directory]
+        media_outputs(layout.items, args.copy_media)
         report = {
+            "source": str(source),
             "counts": dict(Counter(item.kind for item in layout.items)),
+            "transcoding": None if args.copy_media else {
+                "audio": "mp3", "audio_bitrate_kbps": args.audio_bitrate,
+                "video": "h264", "video_height": args.video_height, "video_encoder": args.video_encoder,
+            },
             "items": [
                 {
                     "path": item.directory.as_posix(), "kind": item.kind, "metadata": item.metadata,
@@ -434,8 +561,12 @@ def main():
         if report_path:
             write_json(report_path, report)
         if not args.dry_run:
-            rebuild(source, dest, layout.items, report)
-    except (OSError, ValueError) as error:
+            if not args.copy_media and any(item.kind != "book" or any(
+                Path(name).suffix in AUDIO for name in item.files
+            ) for item in layout.items) and not shutil.which("ffmpeg"):
+                raise ValueError("ffmpeg is required to transcode media")
+            rebuild(source, dest, layout.items, report, args)
+    except (OSError, ValueError, re.error) as error:
         parser.exit(1, f"{parser.prog}: {error}\n")
     counts = ", ".join(f"{count} {kind}" for kind, count in sorted(report["counts"].items()))
     print(f"{'Planned' if args.dry_run else 'Rebuilt'} {len(layout.items)} items ({counts or 'no media'}), "

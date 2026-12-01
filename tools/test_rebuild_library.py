@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -25,9 +26,12 @@ class RebuildLibraryTest(unittest.TestCase):
             data = "/Type /Pages /Count 4" if path.suffix.lower() == ".pdf" else name
         path.write_text(data, encoding="utf-8")
 
-    def run_rebuild(self, *options, check=True):
+    def run_rebuild(self, *options, check=True, copy_media=True):
         return subprocess.run(
-            [sys.executable, TOOLS / "rebuild-library.py", self.source, self.output, *options],
+            [
+                sys.executable, TOOLS / "rebuild-library.py", self.source, self.output,
+                *(["--copy-media"] if copy_media else []), *options,
+            ],
             capture_output=True, text=True, check=check,
         )
 
@@ -91,6 +95,7 @@ class RebuildLibraryTest(unittest.TestCase):
             self.add(name)
         self.add("hints.json", json.dumps({
             "ignore": ["Archive/*"],
+            "rename": [{"pattern": "^Books/(.*)$", "replacement": "Readers/\\1"}],
             "items": [{
                 "path": "Books/My book",
                 "files": {"book.pdf": "PDF/My book.pdf", "p002.mp3": "Audio/Two.mp3"},
@@ -107,7 +112,7 @@ class RebuildLibraryTest(unittest.TestCase):
         self.assertEqual(report, json.loads(preview.read_text(encoding="utf-8")))
         self.assertEqual(report["counts"], {"book": 1, "album": 1})
         self.assertEqual(report["skipped"], {"Archive/old.mp3": "ignored by hint"})
-        self.assertTrue((self.output / "Books/My book/p002.mp3").exists())
+        self.assertTrue((self.output / "Readers/My book/p002.mp3").exists())
         self.assertNotEqual(self.run_rebuild(check=False).returncode, 0)
 
     def test_rejects_hint_that_would_hide_a_subfolder(self):
@@ -122,3 +127,43 @@ class RebuildLibraryTest(unittest.TestCase):
         result = self.run_rebuild("--hints", hint, check=False)
         self.assertIn("conflicting hint destination", result.stderr)
         self.assertFalse(self.output.exists())
+
+    def test_resume_rejects_a_changed_plan(self):
+        self.add("Raw/Track.mp3")
+        stage = self.output.with_name(f".{self.output.name}.shelf-stage")
+        stage.mkdir()
+        (stage / ".shelf-rebuild.json").write_text("{}", encoding="utf-8")
+        result = self.run_rebuild("--resume", check=False)
+        self.assertIn("resume plan has changed", result.stderr)
+        self.assertFalse(self.output.exists())
+
+    @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg")
+    def test_transcodes_media_and_keeps_page_assignments(self):
+        self.add("Book/book.pdf")
+        (self.source / "Clips").mkdir()
+        subprocess.run(
+            ["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=sample_rate=48000",
+             "-t", "1", self.source / "Book/p002.wav"],
+            check=True,
+        )
+        subprocess.run(
+            ["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "color=s=1920x1080:r=25",
+             "-t", "0.2", "-c:v", "libx264", "-threads", "2", self.source / "Clips/intro.mkv"],
+            check=True,
+        )
+        self.run_rebuild(copy_media=False)
+        report_path = self.output / ".shelf-rebuild.json"
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        books = [item for item in report["items"] if item["kind"] == "book"]
+        self.assertEqual(books[0]["files"]["p002.mp3"], "Book/p002.wav")
+
+        def probe(path):
+            result = subprocess.check_output(
+                ["ffprobe", "-v", "error", "-show_streams", "-of", "json", path],
+            )
+            return json.loads(result)["streams"][0]
+
+        audio = probe(self.output / "Book/p002.mp3")
+        self.assertEqual((audio["codec_name"], int(audio["bit_rate"])), ("mp3", 96000))
+        video = probe(self.output / "Clips/intro.mp4")
+        self.assertEqual((video["codec_name"], video["width"], video["height"]), ("h264", 1280, 720))
