@@ -77,6 +77,8 @@ CPU: 480p plays smoothly, 720p may stutter, 1080p does not keep up.
 
 ## Tools
 
+Use [rebuild-library.py](../tools/README.md) to scan a folder of mixed downloads and create a new Shelf library. You can preview its plan and provide JSON hints for file and page assignments.
+
 Run these on a computer with Python 3 and, for converting, ffmpeg.
 
 ```sh
