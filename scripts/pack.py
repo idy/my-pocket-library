@@ -19,7 +19,7 @@ spec = tomllib.loads(Path("gizlet.toml").read_text(encoding="utf-8"))
 (package,) = [p for p in spec["packages"] if p["target"] == target]
 
 manifest = {"schema": 1}
-for key in ("id", "name", "names", "version", "description", "descriptions", "runtime", "color"):
+for key in ("id", "name", "names", "version", "category", "description", "descriptions", "runtime", "color"):
     if key in spec:
         manifest[key] = spec[key]
 for key in ("target", "tier", "entry"):
