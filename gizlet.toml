@@ -1,8 +1,9 @@
 id = "io.gizlet.shelf"
 name = "My Pocket Library"
-version = "0.2.0"
+version = "0.2.1"
 kind = "app"
-category = "learning"
+category = "app"
+subcategories = ["learning"]
 description = "Picture books, textbooks, songs and videos from your own card, for children to read along, listen and watch. Pages turn with the audio, and listening locks the screen."
 color = "#2F7DD1"
 license = "MIT"
