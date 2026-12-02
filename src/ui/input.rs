@@ -58,11 +58,19 @@ pub struct Controls {
 /// Presses read from `SHELF_SCRIPT`, for screenshots and checks without a
 /// person: button names (`A`, `Up`, `VolUp`…) separated by spaces, each
 /// pressed for 0.1 s or for `*SECONDS`, then 0.5 s apart; `wait:SECONDS`
-/// pauses. The script starts one second after launch.
+/// pauses. The script starts one second after launch. Presses come one at a
+/// time, in order, with a released frame between them: a press that a slow
+/// frame held up comes late, and everything after it moves later with it.
+/// While a script runs the keyboard is not read.
 #[derive(Default)]
 pub struct Script {
     steps: Vec<(f64, f64, Button)>,
     end: f64,
+    next: usize,
+    /// The press being held, and until when.
+    active: Option<(f64, Button)>,
+    /// How late the script runs, after slow frames.
+    late: f64,
 }
 
 impl Script {
@@ -79,11 +87,28 @@ impl Script {
             steps.push((at, at + hold, b));
             at += hold + 0.5;
         }
-        Script { steps, end: at }
+        Script { steps, end: at, next: 0, active: None, late: 0.0 }
     }
 
-    fn down(&self, b: Button, time: f64) -> bool {
-        self.steps.iter().any(|&(from, to, s)| s == b && time >= from && time < to)
+    /// Moves the script on to `time`, once a frame.
+    fn tick(&mut self, time: f64) {
+        if let Some((until, _)) = self.active {
+            if time >= until {
+                self.active = None;
+            }
+            return;
+        }
+        if let Some(&(from, to, b)) = self.steps.get(self.next) {
+            if time >= from + self.late {
+                self.late = time - from;
+                self.active = Some((time + (to - from), b));
+                self.next += 1;
+            }
+        }
+    }
+
+    fn down(&self, b: Button) -> bool {
+        self.active.is_some_and(|(_, s)| s == b)
     }
 }
 
@@ -106,7 +131,8 @@ impl Controls {
 
     /// When the scripted presses are over; none without a script.
     pub fn script_end(&self) -> Option<f64> {
-        (!self.script.steps.is_empty() || std::env::var_os("SHELF_SCRIPT").is_some()).then_some(self.script.end)
+        (!self.script.steps.is_empty() || std::env::var_os("SHELF_SCRIPT").is_some())
+            .then_some(self.script.end + self.script.late)
     }
 
     fn keyboard(b: Button) -> bool {
@@ -130,8 +156,9 @@ impl Controls {
 
     /// Reads the controls once per frame.
     pub fn poll(&mut self, dt: f32, time: f64) {
-        let _ = time;
         self.any = false;
+        let scripted = self.script_end().is_some();
+        self.script.tick(time);
         #[cfg(all(target_os = "linux", feature = "gizlet-os"))]
         {
             self.evdev.poll(time);
@@ -144,7 +171,7 @@ impl Controls {
             }
             let volume =
                 [K::KEY_EQUAL, K::KEY_MINUS, K::KEY_KP_ADD, K::KEY_KP_SUBTRACT].iter().any(|&k| k as i32 == key);
-            self.any |= !volume;
+            self.any |= !volume && !scripted;
         }
         for (i, &b) in ALL.iter().enumerate() {
             let physical = match (b, self.swap_ab) {
@@ -153,7 +180,7 @@ impl Controls {
                 _ => b,
             };
             #[allow(unused_mut)]
-            let mut down = Self::keyboard(b) || self.script.down(b, time);
+            let mut down = if scripted { self.script.down(b) } else { Self::keyboard(b) };
             #[cfg(all(target_os = "linux", feature = "gizlet-os"))]
             {
                 down |= self.evdev.down(physical);

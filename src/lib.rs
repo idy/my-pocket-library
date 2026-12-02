@@ -3,6 +3,8 @@
 //! index, reading progress, settings, the TF2 card, and the players and PDF
 //! renderer it loads at run time.
 
+pub mod anim;
+pub mod art;
 pub mod gst;
 pub mod i18n;
 pub mod id;

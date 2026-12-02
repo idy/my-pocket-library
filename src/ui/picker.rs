@@ -2,10 +2,10 @@
 //! their folders. A opens a folder, X uses the one shown, B goes up.
 
 use super::app::{Ctx, Nav, Screen};
-use super::canvas::{self as cv, Canvas};
+use super::canvas::{self as cv, alpha, Canvas};
 use super::input::Button;
 use super::text::Face;
-use super::widgets;
+use super::widgets::{self, List};
 use shelf::i18n::t;
 use shelf::index::Scan;
 use shelf::places::{self, PlaceKind};
@@ -21,6 +21,7 @@ pub struct Picker {
     places: Vec<(PlaceKind, PathBuf)>,
     focus: usize,
     trail: Vec<usize>,
+    list: List,
 }
 
 impl Picker {
@@ -32,6 +33,7 @@ impl Picker {
             places: places::places(ctx.tf2.as_deref()),
             focus: 0,
             trail: Vec::new(),
+            list: List::new(6),
         }
     }
 
@@ -121,14 +123,11 @@ impl Screen for Picker {
     }
 
     fn draw(&mut self, ctx: &mut Ctx, c: &Canvas) {
-        c.text_mid(&ctx.text, Face::Title, t("library_folder"), 20.0, 26.0, 20.0, cv::TEXT);
         let header = match &self.dir {
             None => String::new(),
             Some(d) => d.display().to_string(),
         };
-        ctx.text.need(&header);
-        let header = ctx.text.fit_start(Face::Body, &header, 14.0, 600.0);
-        c.text_mid(&ctx.text, Face::Body, &header, 20.0, 56.0, 14.0, cv::DIM);
+        widgets::title(ctx, c, t("library_folder"), &header);
         let labels: Vec<String> = match &self.dir {
             None => self
                 .places
@@ -141,22 +140,26 @@ impl Screen for Picker {
                 .collect(),
             Some(_) => self.names.clone(),
         };
-        let (top, row, rows) = (76.0, 46.0, 8usize);
-        let first = self.focus.saturating_sub(rows / 2).min(labels.len().saturating_sub(rows));
-        for (k, label) in labels.iter().enumerate().skip(first).take(rows) {
-            let y = top + row * (k - first) as f32;
-            if k == self.focus {
-                c.fill(14.0, y, 612.0, row - 6.0, 12.0, cv::SURFACE_HI);
-                c.outline(14.0, y, 612.0, row - 6.0, 12.0, 2.0, cv::ACCENT);
+        let n = labels.len();
+        self.list.focus = self.focus;
+        self.list.step(ctx.dt, n);
+        let (top, row) = (76.0, 58.0);
+        if n == 0 {
+            widgets::message(ctx, c, t("empty"), "");
+        } else {
+            c.clip(0.0, 62.0, cv::W, 362.0);
+            let hy = self.list.bar_y(top, row);
+            c.fill(16.0, hy, cv::W - 32.0, row - 6.0, 16.0, alpha(cv::SURFACE_HI, 0.92));
+            widgets::focus_ring(ctx, c, 16.0, hy, cv::W - 32.0, row - 6.0, 16.0, 1.0);
+            for k in self.list.visible(n) {
+                let y = self.list.y(k, top, row);
+                let cy = y + (row - 6.0) / 2.0;
+                widgets::folder_icon(c, 48.0, cy, 32.0, cv::WARM);
+                ctx.text.need(&labels[k]);
+                let shown = ctx.text.fit(Face::Body, &labels[k], 22.0, cv::W - 120.0);
+                c.text_mid(&ctx.text, Face::Body, &shown, 80.0, cy, 22.0, cv::TEXT);
             }
-            let cy = y + (row - 6.0) / 2.0;
-            widgets::folder_icon(c, 40.0, cy, 26.0, cv::WARM);
-            ctx.text.need(label);
-            let shown = ctx.text.fit(Face::Body, label, 16.0, 540.0);
-            c.text_mid(&ctx.text, Face::Body, &shown, 66.0, cy, 16.0, cv::TEXT);
-        }
-        if labels.is_empty() {
-            c.text_center(&ctx.text, Face::Body, t("empty"), cv::W / 2.0, 220.0, 16.0, cv::DIM);
+            c.unclip();
         }
         widgets::hints(ctx, c, &[("A", t("open")), ("X", t("use_folder")), ("B", t("back"))]);
     }

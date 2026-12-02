@@ -6,7 +6,7 @@
 // Drawing takes a position, a size and colours.
 #![allow(clippy::too_many_arguments)]
 
-use super::text::{Face, Text};
+use super::text::{Face, Text, EM};
 use raylib_sys::{self as ffi, Color, Rectangle, Vector2};
 
 pub const W: f32 = 640.0;
@@ -19,17 +19,30 @@ pub const fn rgb(hex: u32) -> Color {
     Color { r: (hex >> 16) as u8, g: (hex >> 8) as u8, b: hex as u8, a: 255 }
 }
 
+/// `a` moved toward `b` by `t`.
+pub fn mix(a: Color, b: Color, t: f32) -> Color {
+    let t = t.clamp(0.0, 1.0);
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color { r: l(a.r, b.r), g: l(a.g, b.g), b: l(a.b, b.b), a: l(a.a, b.a) }
+}
+
 pub fn alpha(c: Color, a: f32) -> Color {
     Color { a: (c.a as f32 * a.clamp(0.0, 1.0)) as u8, ..c }
 }
 
 // The launcher's dark theme.
-pub const BG_TOP: Color = rgb(0x1d2027);
 pub const BG_BOTTOM: Color = rgb(0x121418);
+/// The background's glow, above the middle, and the base it fades into.
+pub const BG_GLOW: Color = rgb(0x262b36);
+pub const BG_BASE: Color = rgb(0x171a20);
 pub const SURFACE: Color = rgb(0x262a32);
 pub const SURFACE_HI: Color = rgb(0x323743);
 pub const TEXT: Color = rgb(0xf3f5f8);
 pub const DIM: Color = rgb(0xa4abb8);
+/// Secondary text: subtitles, paths and values.
+pub const SUB: Color = rgb(0xa9b1bf);
+/// The labels of the button hints.
+pub const HINT: Color = rgb(0xdfe3ea);
 pub const FAINT: Color = rgb(0x6c7380);
 pub const ACCENT: Color = rgb(0x34b6ff);
 pub const ACCENT_HI: Color = rgb(0x9ee3ff);
@@ -38,6 +51,7 @@ pub const SUCCESS: Color = rgb(0x3ddc97);
 pub const WARM: Color = rgb(0xff9a3d);
 pub const WHITE: Color = rgb(0xffffff);
 pub const BLACK: Color = rgb(0x000000);
+pub const CLEAR: Color = Color { r: 0, g: 0, b: 0, a: 0 };
 
 fn segments(radius_px: f32) -> i32 {
     ((radius_px / 2.0).ceil() as i32).clamp(4, 24)
@@ -60,6 +74,23 @@ impl Canvas {
 
     pub fn scale(&self) -> f32 {
         self.scale
+    }
+
+    /// A canvas drawing into an off-screen target at `scale` pixels per
+    /// logical unit, with the origin at its top left.
+    pub fn for_target(scale: f32) -> Canvas {
+        Canvas { scale, ox: 0.0, oy: 0.0 }
+    }
+
+    /// This canvas zoomed by `k` about the logical point (cx, cy), and moved
+    /// down by `dy`, for screens moving in and out.
+    pub fn zoomed(&self, k: f32, cx: f32, cy: f32, dy: f32) -> Canvas {
+        let scale = self.scale * k;
+        Canvas {
+            scale,
+            ox: self.ox + cx * self.scale - cx * scale,
+            oy: self.oy + cy * self.scale - cy * scale + dy * self.scale,
+        }
     }
 
     fn v(&self, x: f32, y: f32) -> Vector2 {
@@ -89,6 +120,12 @@ impl Canvas {
         };
     }
 
+    /// A round glow from `inner` at (cx, cy) to `outer` at radius `r`.
+    pub fn circle_gradient(&self, cx: f32, cy: f32, r: f32, inner: Color, outer: Color) {
+        let p = self.v(cx, cy);
+        unsafe { ffi::DrawCircleGradient(p, r * self.scale, inner, outer) };
+    }
+
     pub fn fill(&self, x: f32, y: f32, w: f32, h: f32, round: f32, color: Color) {
         if w <= 0.0 || h <= 0.0 || color.a == 0 {
             return;
@@ -102,25 +139,6 @@ impl Canvas {
                 ffi::DrawRectangleRounded(r, roundness, segments(round * self.scale), color);
             }
         }
-    }
-
-    /// An outline drawn inside the rectangle's bounds.
-    pub fn outline(&self, x: f32, y: f32, w: f32, h: f32, round: f32, thick: f32, color: Color) {
-        if color.a == 0 || w <= thick || h <= thick {
-            return;
-        }
-        let t = thick;
-        let (x, y, w, h, round) = (x + t / 2.0, y + t / 2.0, w - t, h - t, (round - t / 2.0).max(0.5));
-        let roundness = (2.0 * round / w.min(h)).min(1.0);
-        unsafe {
-            ffi::DrawRectangleRoundedLinesEx(
-                self.rect(x, y, w, h),
-                roundness,
-                segments(round * self.scale),
-                t * self.scale,
-                color,
-            )
-        };
     }
 
     pub fn circle(&self, cx: f32, cy: f32, r: f32, color: Color) {
@@ -159,21 +177,21 @@ impl Canvas {
 
     /// `s` from `x`, centered vertically on `cy`. Returns its width.
     pub fn text_mid(&self, t: &Text, face: Face, s: &str, x: f32, cy: f32, size: f32, color: Color) -> f32 {
-        self.text(t, face, s, x, cy - size * MIDLINE, size, color);
+        self.text(t, face, s, x, cy - size * EM * MIDLINE, size, color);
         t.measure(face, s, size)
     }
 
     /// `s` ending at `right`, centered vertically on `cy`. Returns its left edge.
     pub fn text_right(&self, t: &Text, face: Face, s: &str, right: f32, cy: f32, size: f32, color: Color) -> f32 {
         let x = right - t.measure(face, s, size);
-        self.text(t, face, s, x, cy - size * MIDLINE, size, color);
+        self.text(t, face, s, x, cy - size * EM * MIDLINE, size, color);
         x
     }
 
     /// `s` centered on (cx, cy).
     pub fn text_center(&self, t: &Text, face: Face, s: &str, cx: f32, cy: f32, size: f32, color: Color) {
         let x = cx - t.measure(face, s, size) / 2.0;
-        self.text(t, face, s, x, cy - size * MIDLINE, size, color);
+        self.text(t, face, s, x, cy - size * EM * MIDLINE, size, color);
     }
 
     /// A texture stretched over the logical rectangle.
@@ -208,5 +226,46 @@ impl Canvas {
 
     pub fn unclip(&self) {
         unsafe { ffi::EndScissorMode() };
+    }
+
+    /// A texture `w`×`h` centred on (cx, cy), turned `degrees` about its
+    /// vertical axis and seen in perspective: the near edge grows and the far
+    /// one shrinks. `flip` draws a render target the right way up.
+    pub fn turned(&self, tex: &ffi::Texture2D, cx: f32, cy: f32, w: f32, h: f32, degrees: f32, tint: Color, flip: bool) {
+        if tint.a == 0 || w <= 0.0 || h <= 0.0 || tex.id == 0 {
+            return;
+        }
+        const DISTANCE: f32 = 760.0;
+        const STRIPS: usize = 14;
+        let (s, c) = degrees.to_radians().sin_cos();
+        let strips = if degrees.abs() < 0.05 { 1 } else { STRIPS };
+        let corner = |u: f32| {
+            let x = (u - 0.5) * w;
+            let k = DISTANCE / (DISTANCE + x * s);
+            (cx + x * c * k, h / 2.0 * k)
+        };
+        let (v_top, v_bottom) = if flip { (1.0, 0.0) } else { (0.0, 1.0) };
+        unsafe {
+            ffi::rlCheckRenderBatchLimit(4 * strips as i32);
+            ffi::rlSetTexture(tex.id);
+            ffi::rlBegin(ffi::RL_QUADS as i32);
+            ffi::rlColor4ub(tint.r, tint.g, tint.b, tint.a);
+            for i in 0..strips {
+                let (u0, u1) = (i as f32 / strips as f32, (i + 1) as f32 / strips as f32);
+                let ((x0, h0), (x1, h1)) = (corner(u0), corner(u1));
+                let p = |x: f32, y: f32| self.v(x, y);
+                for (u, v, pt) in [
+                    (u0, v_top, p(x0, cy - h0)),
+                    (u0, v_bottom, p(x0, cy + h0)),
+                    (u1, v_bottom, p(x1, cy + h1)),
+                    (u1, v_top, p(x1, cy - h1)),
+                ] {
+                    ffi::rlTexCoord2f(u, v);
+                    ffi::rlVertex2f(pt.x, pt.y);
+                }
+            }
+            ffi::rlEnd();
+            ffi::rlSetTexture(0);
+        }
     }
 }

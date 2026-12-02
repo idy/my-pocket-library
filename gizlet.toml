@@ -45,8 +45,8 @@ actions = { zh-CN = "返回" }
 
 [[controls]]
 button = "x"
-action = "Options: display, speed, repeat, bedtime"
-actions = { zh-CN = "选项：显示方式、语速、单段循环、睡前定时" }
+action = "Search the shelf; options: display, speed, repeat, bedtime"
+actions = { zh-CN = "在书架上搜索；选项：显示方式、语速、单段循环、睡前定时" }
 
 [[controls]]
 button = "y"
@@ -55,13 +55,13 @@ actions = { zh-CN = "纯听，自动熄屏" }
 
 [[controls]]
 button = "l"
-action = "Previous tab or track"
-actions = { zh-CN = "上一个标签或上一首" }
+action = "Back ten covers, or previous track"
+actions = { zh-CN = "往前翻 10 本，或上一首" }
 
 [[controls]]
 button = "r"
-action = "Next tab or track"
-actions = { zh-CN = "下一个标签或下一首" }
+action = "On ten covers, or next track"
+actions = { zh-CN = "往后翻 10 本，或下一首" }
 
 [[packages]]
 target = "aarch64-unknown-linux-gnu"

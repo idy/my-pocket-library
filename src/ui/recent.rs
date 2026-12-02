@@ -1,0 +1,123 @@
+//! Recent reading, newest first, including items whose files are gone, so
+//! their records stay. A continues, Y listens, B goes back.
+
+use super::app::{open_entry, Ctx, Nav, Screen};
+use super::canvas::{self as cv, alpha, Canvas};
+use super::covers::Look;
+use super::input::Button;
+use super::text::Face;
+use super::widgets::{self, List};
+use shelf::anim::ease_out_cubic;
+use shelf::i18n::{duration, lang, t};
+use shelf::library::Kind;
+use shelf::progress::Record;
+
+const TOP: f32 = 76.0;
+const ROW: f32 = 86.0;
+const ROWS: usize = 4;
+
+pub struct Recent {
+    list: List,
+    age: f32,
+}
+
+impl Recent {
+    pub fn new(_ctx: &Ctx) -> Recent {
+        Recent { list: List::new(ROWS), age: 0.0 }
+    }
+
+    fn records(ctx: &Ctx) -> Vec<Record> {
+        ctx.progress.recent().into_iter().cloned().collect()
+    }
+}
+
+impl Screen for Recent {
+    fn update(&mut self, ctx: &mut Ctx) -> Nav {
+        self.age += ctx.dt;
+        let records = ctx.progress.recent();
+        let n = records.len();
+        if ctx.input.pressed(Button::B) {
+            return Nav::Pop;
+        }
+        self.list.keys(ctx, n);
+        self.list.step(ctx.dt, n);
+        if n == 0 {
+            return Nav::Stay;
+        }
+        let listen = ctx.input.pressed(Button::Y);
+        if ctx.input.pressed(Button::A) || listen {
+            let id = records[self.list.focus].id.clone();
+            if let Some(screen) = open_entry(ctx, &id, listen) {
+                return Nav::Push(screen);
+            }
+        }
+        Nav::Stay
+    }
+
+    fn draw(&mut self, ctx: &mut Ctx, c: &Canvas) {
+        widgets::title(ctx, c, t("recent"), "");
+        let records = Self::records(ctx);
+        if records.is_empty() {
+            widgets::message(ctx, c, t("never"), "");
+            widgets::hints(ctx, c, &[("B", t("back"))]);
+            return;
+        }
+        let online = ctx.online();
+        let root = ctx.root().unwrap_or_default();
+        c.clip(0.0, 62.0, cv::W, 362.0);
+        let (x, w, h) = (16.0, cv::W - 32.0, ROW - 8.0);
+        let hy = self.list.bar_y(TOP, ROW);
+        c.fill(x, hy, w, h, 18.0, alpha(cv::SURFACE_HI, 0.92));
+        widgets::focus_ring(ctx, c, x, hy, w, h, 18.0, 1.0);
+        for k in self.list.visible(records.len()) {
+            let r = &records[k];
+            let shown = ease_out_cubic((self.age - 0.05 * (k as f32 - self.list.visible(records.len()).start as f32)) / 0.35);
+            let y = self.list.y(k, TOP, ROW);
+            let dx = (1.0 - shown) * 48.0;
+            let entry = ctx.index.by_id(&r.id).cloned();
+            let gone = entry.as_ref().is_none_or(|e| e.missing);
+            let usable = online && !gone;
+            let fade = shown * if usable { 1.0 } else { 0.5 };
+            let th = h - 12.0;
+            let (tx, ty, tw) = (x + 14.0 + dx, y + 6.0, th * 0.75);
+            let tint = widgets::tint(&r.id);
+            let look = match entry.as_ref().filter(|_| usable) {
+                Some(e) => ctx.covers.filled(e, tw, th, 12.0, &root, &ctx.renderer),
+                None => Look::Plain,
+            };
+            match look {
+                Look::Picture(tex) => c.texture(&tex, tx, ty, tw, th, alpha(cv::WHITE, fade)),
+                look => {
+                    c.fill(tx, ty, tw, th, 12.0, alpha(tint, 0.35 * fade));
+                    if matches!(look, Look::Plain) {
+                        widgets::kind_icon(c, r.kind.unwrap_or(Kind::Book), tx + tw / 2.0, ty + th / 2.0, 40.0, alpha(tint, fade));
+                    }
+                }
+            }
+            let title = if r.title.is_empty() { r.id.clone() } else { r.title.clone() };
+            ctx.text.need(&title);
+            let tx = tx + tw + 18.0;
+            let title = ctx.text.fit(Face::Bold, &title, 24.0, 330.0);
+            c.text_mid(&ctx.text, Face::Bold, &title, tx, y + 26.0, 24.0, alpha(cv::TEXT, fade));
+            let status = if gone && online {
+                t("missing").to_string()
+            } else if !online {
+                t("card_missing").to_string()
+            } else if r.finished {
+                format!("{} ×{}", t("finished"), r.finish_count)
+            } else {
+                format!("{}%", (r.pct * 100.0).round())
+            };
+            let color = if usable { if r.finished { cv::SUCCESS } else { cv::ACCENT_HI } } else { cv::FAINT };
+            let sw = c.text_mid(&ctx.text, Face::Bold, &status, tx, y + 56.0, 20.0, alpha(color, shown));
+            let time = duration(lang(), r.seconds);
+            ctx.text.need(&time);
+            let left = c.text_right(&ctx.text, Face::Body, &time, x + w - 18.0 + dx, y + 26.0, 20.0, alpha(cv::SUB, fade));
+            let bx = tx + sw + 16.0;
+            let bw = (x + w - 18.0 + dx - bx).min(left - bx + 120.0).max(40.0);
+            widgets::bar(c, bx, y + 53.0, bw, 6.0, r.pct as f32, alpha(cv::SUCCESS, fade));
+        }
+        c.unclip();
+        widgets::hints(ctx, c, &[("A", t("continue")), ("Y", t("listen")), ("B", t("back"))]);
+    }
+}

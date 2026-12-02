@@ -8,7 +8,7 @@ use super::input::Button;
 use super::playback;
 use super::session::Session;
 use super::text::Face;
-use super::widgets;
+use super::widgets::{self, List};
 use raylib_sys::Texture2D;
 use shelf::gst::Player;
 use shelf::i18n::{clock, t};
@@ -28,14 +28,16 @@ pub fn open(ctx: &mut Ctx, entry: &Entry) -> Option<Box<dyn Screen>> {
         let last = ctx.progress.get(&entry.id).and_then(|r| r.pos.track.clone());
         let focus =
             last.and_then(|id| entry.videos.iter().position(|v| entry.file_id(v) == Some(id.as_str()))).unwrap_or(0);
-        return Some(Box::new(Episodes { entry: entry.clone(), focus }));
+        let mut list = List::new(6);
+        list.jump(focus, entry.videos.len());
+        return Some(Box::new(Episodes { entry: entry.clone(), list }));
     }
     VideoScreen::open(ctx, entry, 0).map(|v| Box::new(v) as Box<dyn Screen>)
 }
 
 pub struct Episodes {
     entry: Entry,
-    focus: usize,
+    list: List,
 }
 
 impl Screen for Episodes {
@@ -44,14 +46,11 @@ impl Screen for Episodes {
         if i.pressed(Button::B) {
             return Nav::Pop;
         }
-        if i.pressed(Button::Up) && self.focus > 0 {
-            self.focus -= 1;
-        }
-        if i.pressed(Button::Down) && self.focus + 1 < self.entry.videos.len() {
-            self.focus += 1;
-        }
-        if i.pressed(Button::A) {
-            if let Some(v) = VideoScreen::open(ctx, &self.entry, self.focus) {
+        let n = self.entry.videos.len();
+        self.list.keys(ctx, n);
+        self.list.step(ctx.dt, n);
+        if ctx.input.pressed(Button::A) {
+            if let Some(v) = VideoScreen::open(ctx, &self.entry, self.list.focus) {
                 return Nav::Push(Box::new(v));
             }
         }
@@ -64,31 +63,30 @@ impl Screen for Episodes {
     }
 
     fn draw(&mut self, ctx: &mut Ctx, c: &Canvas) {
-        ctx.text.need(&self.entry.title);
-        let title = ctx.text.fit(Face::Title, &self.entry.title, 22.0, 560.0);
-        c.text(&ctx.text, Face::Title, &title, 24.0, 22.0, 22.0, cv::TEXT);
+        widgets::title(ctx, c, &self.entry.title.clone(), "");
         let record = ctx.progress.get(&self.entry.id).cloned();
-        let (top, row, rows) = (70.0, 46.0, 8usize);
+        let (top, row) = (76.0, 58.0);
         let n = self.entry.videos.len();
-        let first = self.focus.saturating_sub(rows / 2).min(n.saturating_sub(rows));
-        for (k, v) in self.entry.videos.iter().enumerate().skip(first).take(rows) {
-            let y = top + row * (k - first) as f32;
-            if k == self.focus {
-                c.fill(16.0, y, 608.0, row - 6.0, 12.0, cv::SURFACE_HI);
-                c.outline(16.0, y, 608.0, row - 6.0, 12.0, 2.0, cv::ACCENT);
-            }
+        c.clip(0.0, 62.0, cv::W, 362.0);
+        let hy = self.list.bar_y(top, row);
+        c.fill(16.0, hy, cv::W - 32.0, row - 6.0, 16.0, alpha(cv::SURFACE_HI, 0.92));
+        widgets::focus_ring(ctx, c, 16.0, hy, cv::W - 32.0, row - 6.0, 16.0, 1.0);
+        for k in self.list.visible(n) {
+            let v = &self.entry.videos[k];
+            let y = self.list.y(k, top, row);
             let cy = y + (row - 6.0) / 2.0;
-            widgets::kind_icon(c, shelf::library::Kind::Video, 44.0, cy, 26.0, widgets::tint(&self.entry.id));
+            widgets::kind_icon(c, shelf::library::Kind::Video, 50.0, cy, 32.0, widgets::tint(&self.entry.id));
             let name = title_of(v);
             ctx.text.need(&name);
-            let name = ctx.text.fit(Face::Body, &name, 17.0, 440.0);
-            c.text_mid(&ctx.text, Face::Body, &name, 72.0, cy, 17.0, cv::TEXT);
+            let name = ctx.text.fit(Face::Body, &name, 22.0, 430.0);
+            c.text_mid(&ctx.text, Face::Body, &name, 84.0, cy, 22.0, cv::TEXT);
             let id = self.entry.file_id(v);
             if let Some(r) = record.as_ref().filter(|r| r.pos.track.as_deref() == id && id.is_some()) {
                 let s = clock(r.pos.sec.unwrap_or(0.0));
-                c.text_right(&ctx.text, Face::Body, &s, 604.0, cy, 15.0, cv::ACCENT_HI);
+                c.text_right(&ctx.text, Face::Body, &s, cv::W - 38.0, cy, 20.0, cv::ACCENT_HI);
             }
         }
+        c.unclip();
         widgets::hints(ctx, c, &[("A", t("play")), ("Y", t("listen")), ("B", t("back"))]);
     }
 }
@@ -232,22 +230,25 @@ impl Screen for VideoScreen {
             c.texture_fit(tex, 0.0, 0.0, cv::W, cv::H, cv::WHITE);
         }
         let playing = self.playing();
-        if ctx.time < self.overlay_until || !playing {
+        let show = if playing { (((self.overlay_until - ctx.time) / 0.3) as f32).clamp(0.0, 1.0) } else { 1.0 };
+        if show > 0.0 {
             let (sec, dur) = self.player.as_ref().map_or((0.0, None), |p| (p.position(), p.duration()));
-            c.fill(0.0, 0.0, cv::W, 44.0, 0.0, alpha(cv::BLACK, 0.6));
+            c.gradient_v(0.0, 0.0, cv::W, 76.0, alpha(cv::BLACK, 0.78 * show), alpha(cv::BLACK, 0.0));
+            c.gradient_v(0.0, 350.0, cv::W, 130.0, alpha(cv::BLACK, 0.0), alpha(cv::BLACK, 0.82 * show));
             let name = title_of(&self.entry.videos[self.index]);
             ctx.text.need(&name);
-            let name = ctx.text.fit(Face::Bold, &name, 17.0, 600.0);
-            c.text_mid(&ctx.text, Face::Bold, &name, 16.0, 22.0, 17.0, cv::TEXT);
-            c.fill(0.0, 404.0, cv::W, 48.0, 0.0, alpha(cv::BLACK, 0.6));
-            widgets::play_icon(c, 30.0, 428.0, 22.0, playing, cv::TEXT);
-            widgets::bar(c, 56.0, 424.0, 440.0, 8.0, dur.map_or(0.0, |d| (sec / d) as f32), cv::ACCENT);
+            let name = ctx.text.fit(Face::Bold, &name, 22.0, cv::W - 48.0);
+            c.text_mid(&ctx.text, Face::Bold, &name, 24.0, 30.0, 22.0, alpha(cv::TEXT, show));
+            widgets::play_icon(c, 38.0, 400.0, 24.0, playing, alpha(cv::TEXT, show));
             let times = format!("{} / {}", clock(sec), dur.map_or("--:--".into(), clock));
-            c.text_right(&ctx.text, Face::Body, &times, 624.0, 428.0, 14.0, cv::DIM);
-            widgets::hints(
+            let left = c.text_right(&ctx.text, Face::Body, &times, cv::W - 24.0, 400.0, 20.0, alpha(cv::SUB, show));
+            let frac = dur.map_or(0.0, |d| (sec / d) as f32);
+            widgets::bar(c, 66.0, 396.0, left - 18.0 - 66.0, 8.0, frac, alpha(cv::ACCENT, show));
+            widgets::hints_faded(
                 ctx,
                 c,
                 &[("A", t(if playing { "pause" } else { "play" })), ("Y", t("listen")), ("B", t("back"))],
+                show,
             );
         }
     }
