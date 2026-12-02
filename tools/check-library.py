@@ -82,10 +82,23 @@ def check_item(root, folder, files, report):
     covers = [n for n in names if ext(n) in IMAGE and stem(n).lower() == "cover"]
     audio = [n for n in names if ext(n) in AUDIO]
     videos = [n for n in names if ext(n) in VIDEO]
-    known = set(pdfs + pages + covers + audio + videos + ["book.json"])
+
+    def text_file(want):
+        found = [f for f in files if (f[1:] if f.startswith(".") else f).lower() == want]
+        return sorted(found, key=lambda f: f.startswith("."))[0] if found else None
+
+    subtitles, article = text_file("subtitles.srt"), text_file("article.txt")
+    known = set(pdfs + pages + covers + audio + videos + ["book.json", subtitles, article])
     for n in names:
         if n not in known:
             report.warn(f"{rel}/{n}", "not a file My Pocket Library reads; ignored")
+
+    material = None
+    if ".material.json" in files:
+        try:
+            material = json.loads((folder / ".material.json").read_text(encoding="utf-8")).get("kind")
+        except (json.JSONDecodeError, UnicodeDecodeError, AttributeError) as e:
+            report.warn(f"{rel}/.material.json", f"unreadable: {e}")
 
     meta = {}
     if "book.json" in names:
@@ -152,6 +165,13 @@ def check_item(root, folder, files, report):
         "album": f"album, {len(audio)} tracks",
         "video set": f"video set, {len(videos)} videos",
     }[kind]
+    prose = material is not None and material not in ("picture-book", "textbook")
+    if kind != "video set" and (subtitles or (article and prose)):
+        summary += ", reads as captions" if subtitles else ", reads as text"
+    if subtitles:
+        text = (folder / subtitles).read_text(encoding="utf-8", errors="replace")
+        if "-->" not in text:
+            report.warn(f"{rel}/{subtitles}", "has no timed lines")
     print(f"{rel}: {summary}")
 
     for n in audio + videos:
@@ -184,8 +204,12 @@ def main():
     def walk(folder, depth):
         nonlocal items
         entries = [e for e in folder.iterdir() if not e.name.startswith(".") and e.name not in HIDDEN]
-        files = [e.name for e in entries if e.is_file()]
-        media = [f for f in files if ext(f) in AUDIO | VIDEO | {"pdf"} or (ext(f) in IMAGE and stem(f).isdigit())]
+        files = [e.name for e in folder.iterdir() if e.is_file() and e.name not in HIDDEN]
+        media = [
+            f
+            for f in files
+            if not f.startswith(".") and (ext(f) in AUDIO | VIDEO | {"pdf"} or (ext(f) in IMAGE and stem(f).isdigit()))
+        ]
         if folder != root and media:
             items += 1
             check_item(root, folder, files, report)

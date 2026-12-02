@@ -11,7 +11,7 @@
 use crate::id::file_id;
 use crate::library::{self, Found, Kind, Meta, Track};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -45,7 +45,27 @@ pub struct Entry {
     pub videos: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover: Option<String>,
+    /// For an item with no cover or page of its own to show, the cover of
+    /// the nearest folder above it that has one, relative to the item's
+    /// folder (`../cover.jpg`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_cover: Option<String>,
     pub auto_turn: bool,
+    /// The item's subtitles and article, by file name, and whether it reads
+    /// as that text rather than as pages.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtitles: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub article: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub transcript: bool,
+    /// From `.material.json`: its kind, tags and level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub difficulty: Option<String>,
     pub files: Vec<FileRec>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub missing: bool,
@@ -83,6 +103,23 @@ struct Header {
     shelf: u32,
     root: String,
     scanned: i64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    folders: BTreeMap<String, FolderCover>,
+}
+
+/// A folder's own cover picture, for folders above items.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FolderCover {
+    pub file: String,
+    pub size: u64,
+    pub mtime: i64,
+}
+
+impl FolderCover {
+    /// Changes when the picture does, for caching what is drawn from it.
+    pub fn stamp(&self) -> String {
+        format!("{}-{}", self.size, self.mtime)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -90,6 +127,8 @@ pub struct Index {
     pub root: PathBuf,
     pub scanned: i64,
     pub entries: Vec<Entry>,
+    /// Covers of the folders above items, by folder path.
+    pub folders: BTreeMap<String, FolderCover>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -120,7 +159,7 @@ impl Index {
             return Index::default();
         };
         let entries = lines.filter_map(|l| serde_json::from_str::<Entry>(l).ok()).collect();
-        Index { root: header.root.into(), scanned: header.scanned, entries }
+        Index { root: header.root.into(), scanned: header.scanned, entries, folders: header.folders }
     }
 
     pub fn store(&self, save: &Path) -> std::io::Result<()> {
@@ -128,7 +167,12 @@ impl Index {
         let tmp = save.join(format!("{FILE}.new"));
         {
             let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
-            let header = Header { shelf: 1, root: self.root.to_string_lossy().into_owned(), scanned: self.scanned };
+            let header = Header {
+                shelf: 1,
+                root: self.root.to_string_lossy().into_owned(),
+                scanned: self.scanned,
+                folders: self.folders.clone(),
+            };
             writeln!(out, "{}", serde_json::to_string(&header)?)?;
             for entry in &self.entries {
                 writeln!(out, "{}", serde_json::to_string(entry)?)?;
@@ -144,6 +188,18 @@ impl Index {
 
     pub fn by_id(&self, id: &str) -> Option<&Entry> {
         self.entries.iter().find(|e| e.id == id && !e.missing).or_else(|| self.entries.iter().find(|e| e.id == id))
+    }
+
+    /// The cover of the folder at `path`, or else of the nearest folder
+    /// above it that has one, with the path of the folder it is in.
+    pub fn folder_cover(&self, path: &str) -> Option<(&str, &FolderCover)> {
+        let mut dir = path;
+        loop {
+            if let Some((k, f)) = self.folders.get_key_value(dir) {
+                return Some((k.as_str(), f));
+            }
+            dir = dir.rsplit_once('/')?.0;
+        }
     }
 
     /// Scans `root`, reusing what this index knows of it.
@@ -162,9 +218,34 @@ impl Index {
             HashMap::new()
         };
         let mut entries = Vec::new();
-        for found in library::walk(root) {
+        let (items, covers) = library::walk_all(root);
+        for found in items {
             if let Some(entry) = entry_for(root, found, &known, now) {
                 entries.push(entry);
+            }
+        }
+        let folders: BTreeMap<String, FolderCover> = covers
+            .into_iter()
+            .filter_map(|(dir, file)| {
+                let path = dir.split('/').fold(root.to_path_buf(), |p, part| p.join(part)).join(&file);
+                let meta = std::fs::metadata(path).ok()?;
+                Some((dir, FolderCover { file, size: meta.len(), mtime: mtime(&meta) }))
+            })
+            .collect();
+        for e in &mut entries {
+            let own = e.cover.is_some() || (!e.transcript && (e.pdf.is_some() || !e.pages.is_empty()));
+            if own {
+                continue;
+            }
+            let mut up = String::new();
+            let mut dir = e.path.as_str();
+            while let Some((parent, _)) = dir.rsplit_once('/') {
+                up.push_str("../");
+                dir = parent;
+                if let Some(f) = folders.get(dir) {
+                    e.shared_cover = Some(format!("{up}{}", f.file));
+                    break;
+                }
             }
         }
         if same_root {
@@ -176,7 +257,12 @@ impl Index {
                 }
             }
         }
-        Ok(Index { root: root.to_path_buf(), scanned: now, entries })
+        Ok(Index { root: root.to_path_buf(), scanned: now, entries, folders })
+    }
+
+    /// The items inside the folder at `path` (`""` for the root), at any depth.
+    pub fn under<'a>(&'a self, path: &'a str) -> impl Iterator<Item = &'a Entry> + 'a {
+        self.present().filter(move |e| path.is_empty() || e.path.strip_prefix(path).is_some_and(|r| r.starts_with('/')))
     }
 }
 
@@ -202,6 +288,12 @@ fn entry_for(root: &Path, found: Found, known: &HashMap<(String, String), &FileR
         kind: found.kind(),
         title: found.title(),
         auto_turn: found.auto_turn(),
+        transcript: found.transcript(),
+        subtitles: found.subtitles,
+        article: found.article,
+        material_kind: found.material_kind,
+        tags: found.tags,
+        difficulty: found.difficulty,
         path: found.dir,
         meta: found.meta,
         pdf: found.pdf,
@@ -209,6 +301,7 @@ fn entry_for(root: &Path, found: Found, known: &HashMap<(String, String), &FileR
         tracks: found.tracks,
         videos: found.videos,
         cover: found.cover,
+        shared_cover: None,
         files,
         missing: false,
         seen: now,
@@ -274,6 +367,24 @@ mod tests {
 
     #[test]
     fn quick_scans_reuse_ids_and_full_scans_rehash() {
+        let folders = tmp("folders");
+        let save = tmp("folders-save");
+        put(&folders, "Books/cover.png", b"art");
+        put(&folders, "Books/A/One/1.mp3", b"one");
+        put(&folders, "Books/A/Two/2.mp3", b"two");
+        put(&folders, "Books B/3.mp3", b"three");
+        let index = Index::default().scan(&folders, Scan::Quick, 1).unwrap();
+        assert_eq!(index.folders.keys().collect::<Vec<_>>(), ["Books"]);
+        assert_eq!(index.folders["Books"].file, "cover.png");
+        assert_eq!(index.folders["Books"].size, 3);
+        let inside: Vec<&str> = index.under("Books").map(|e| e.path.as_str()).collect();
+        assert_eq!(inside, ["Books/A/One", "Books/A/Two"], "not Books B");
+        assert_eq!(index.under("").count(), 3);
+        index.store(&save).unwrap();
+        assert_eq!(Index::load(&save), index);
+        std::fs::remove_dir_all(folders).unwrap();
+        std::fs::remove_dir_all(save).unwrap();
+
         let root = tmp("reuse");
         put(&root, "A/1.mp3", b"one");
         let first = Index::default().scan(&root, Scan::Quick, 1).unwrap();

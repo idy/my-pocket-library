@@ -44,3 +44,7 @@ python3 "$shelf_root/tools/check-library.py" "$dest"
 Add `--hints "$hints"` to the rebuild command when applicable. The defaults normalize and compress audio to 96 kb/s MP3 and convert video to H.264 MP4 at up to 1280×720 and 30 fps. Use `--video-height 480` when the user requests 480p or prioritizes smooth handheld playback.
 
 Review the checker output before reporting success. Report the output path, a short sample of the cleaned tree, item counts, and any important skips, uncertain matches, or checker findings. Include the handheld playback warning if the checker reports stutter at 720p. The output's `.shelf-rebuild.json` records the full mapping.
+
+## Covers
+
+The shelf shows covers whole, in their own shape, with the title written below. Give every collection folder a `cover.jpg`, and every item that has no cover or picture first page of its own: albums, podcasts, stories and other transcripts, which otherwise show their collection's cover. Keep a publisher's cover when the source has one. Otherwise create a tall 3:4 illustration, at least 600×800, of the collection's or item's subject. Leave words, numbers and logos out of it, keep its subject in the middle, and keep a consistent style across one collection. Generate images only with an image tool the user has made available, and only on the user's request. Report which covers were generated.

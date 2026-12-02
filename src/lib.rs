@@ -9,12 +9,14 @@ pub mod id;
 pub mod images;
 pub mod index;
 pub mod library;
+pub mod mp3;
 pub mod natural;
 pub mod pdf;
 pub mod places;
 pub mod power;
 pub mod progress;
 pub mod settings;
+pub mod srt;
 pub mod volume;
 
 use std::path::PathBuf;
