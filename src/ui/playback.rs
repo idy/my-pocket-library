@@ -1,14 +1,18 @@
 //! The listening screen: an album, a book's audio or a video set's sound,
 //! played in order with the listening lock. A book's tracks play page by
-//! page, then its plain tracks.
+//! page, then its plain tracks. The tall cover stands on the left, the
+//! queue scrolls on its right, and where it is runs across the screen
+//! below; buttons play and pause, so there is no button drawn for it.
 
 use super::app::{Ctx, Nav, Screen};
 use super::canvas::{self as cv, alpha, Canvas};
+use super::covers::{Look, BOOK_RADIUS};
 use super::input::Button;
 use super::lock::Lock;
 use super::session::Session;
 use super::text::Face;
-use super::widgets::{self, Menu, MenuAction};
+use super::widgets::{self, List, Menu, MenuAction};
+use shelf::anim::{ease_out_cubic, Spring};
 use shelf::gst::Player;
 use shelf::i18n::{clock, duration, lang, t};
 use shelf::index::Entry;
@@ -52,6 +56,12 @@ pub fn speed_label(rate: f64) -> String {
     format!("{rate}×")
 }
 
+/// The cover's place and size, 3:4 as covers are.
+const COVER: (f32, f32, f32, f32) = (24.0, 24.0, 222.0, 296.0);
+/// The left of the queue, and how many of its rows show.
+const LIST_X: f32 = 256.0;
+const ROWS: usize = 6;
+
 pub struct Playback {
     entry: Entry,
     session: Session,
@@ -66,6 +76,10 @@ pub struct Playback {
     rate: f64,
     bedtime: Option<f64>,
     done: bool,
+    rows: List,
+    age: f32,
+    /// 1 while playing, 0 when paused; the cover sways with it.
+    beat: Spring,
 }
 
 impl Playback {
@@ -103,7 +117,11 @@ impl Playback {
             rate: 1.0,
             bedtime,
             done: false,
+            rows: List::new(ROWS),
+            age: 0.0,
+            beat: Spring::new(0.0),
         };
+        p.rows.jump(current, p.queue.len());
         p.play(ctx, current, start);
         Some(p)
     }
@@ -305,66 +323,121 @@ impl Screen for Playback {
             self.lock.draw(ctx, c, &self.entry.title, &item.title);
             return;
         }
-        let root = ctx.root().unwrap_or_default();
-        let tint = widgets::tint(&self.entry.id);
-        c.fill(24.0, 24.0, 200.0, 200.0, 18.0, alpha(tint, 0.35));
-        let renderer = &ctx.renderer;
-        match ctx.covers.get(&self.entry, &root, renderer) {
-            Some(tex) => {
-                let tex = *tex;
-                c.texture_fit(&tex, 28.0, 28.0, 192.0, 192.0, cv::WHITE);
-            }
-            None => widgets::kind_icon(c, self.entry.kind, 124.0, 124.0, 110.0, tint),
-        }
-        let title = ctx.text.fit(Face::Title, &self.entry.title, 22.0, 380.0);
-        ctx.text.need(&title);
-        c.text(&ctx.text, Face::Title, &title, 240.0, 30.0, 22.0, cv::TEXT);
-        let now = ctx.text.fit(Face::Body, &item.title, 17.0, 380.0);
-        c.text(&ctx.text, Face::Body, &now, 240.0, 64.0, 17.0, cv::ACCENT_HI);
         let (sec, dur, playing) = self
             .player
             .as_ref()
             .map_or((0.0, None, false), |p| (p.position(), p.duration(), p.playing() && !p.ended()));
-        widgets::play_icon(c, 262.0, 122.0, 34.0, playing, cv::TEXT);
-        widgets::bar(c, 296.0, 118.0, 320.0, 8.0, dur.map_or(0.0, |d| (sec / d) as f32), cv::ACCENT);
-        let times = format!("{} / {}", clock(sec), dur.map_or("--:--".into(), clock));
-        c.text(&ctx.text, Face::Body, &times, 296.0, 136.0, 14.0, cv::DIM);
-        let mut extras = vec![speed_label(self.rate)];
+        self.age += ctx.dt;
+        self.beat.to(if playing { 1.0 } else { 0.0 });
+        self.beat.step(ctx.dt);
+        let time = ctx.time as f32;
+
+        // The cover stands still on the left; while paused a pause mark
+        // lies over it.
+        let root = ctx.root().unwrap_or_default();
+        let tint = widgets::tint(&self.entry.id);
+        // The book in its own shape, at the top of its place.
+        let look = ctx.covers.fitted(&self.entry, COVER.2, COVER.3, &root, &ctx.renderer);
+        let (cx, cy, cw, ch, r) = match look {
+            Look::Picture(tex) => {
+                let (w, h) = ctx.covers.size(&tex);
+                (COVER.0 + (COVER.2 - w) / 2.0, COVER.1, w, h, BOOK_RADIUS)
+            }
+            _ => (COVER.0, COVER.1, COVER.2, COVER.3, 18.0),
+        };
+        let (mx, my) = (cx + cw / 2.0, cy + ch / 2.0);
+        let a = ease_out_cubic(self.age / 0.3);
+        widgets::shadow(ctx, c, cx, cy, cw, ch, r, 12.0, 0.8 * a);
+        match look {
+            Look::Picture(tex) => c.texture(&tex, cx, cy, cw, ch, alpha(cv::WHITE, a)),
+            look => {
+                c.fill(cx, cy, cw, ch, r, alpha(cv::mix(tint, cv::BG_BASE, 0.5), a));
+                if matches!(look, Look::Plain) {
+                    widgets::kind_icon(c, self.entry.kind, mx, my, 110.0, alpha(cv::WHITE, a));
+                }
+            }
+        }
+        let paused = (1.0 - self.beat.value).clamp(0.0, 1.0);
+        if paused > 0.01 && self.player.is_some() {
+            c.fill(cx, cy, cw, ch, r, alpha(cv::BLACK, 0.3 * paused));
+            c.circle(mx, my, 38.0, alpha(cv::BLACK, 0.55 * paused));
+            widgets::play_icon(c, mx, my, 30.0, true, alpha(cv::WHITE, paused));
+        }
+
+        // Where it is: a ring right of the cover, the time played inside.
+        let frac = dur.map_or(0.0, |d| (sec / d).clamp(0.0, 1.0) as f32);
+        let (rx, ry, outer, inner) = (LIST_X + 64.0, 76.0, 54.0, 45.0);
+        c.ring(rx, ry, inner, outer, 0.0, 360.0, alpha(cv::WHITE, 0.12));
+        let arc = alpha(cv::ACCENT, if playing { 1.0 } else { 0.5 });
+        if frac > 0.0 {
+            let end = -90.0 + 360.0 * frac;
+            c.ring(rx, ry, inner, outer, -90.0, end, arc);
+            let mid = (inner + outer) / 2.0;
+            for deg in [-90.0f32, end] {
+                let (s, k) = deg.to_radians().sin_cos();
+                c.circle(rx + mid * k, ry + mid * s, (outer - inner) / 2.0, arc);
+            }
+        }
+        c.text_center(&ctx.text, Face::Bold, &clock(sec), rx, ry - 6.0, 24.0, cv::TEXT);
+        let total = dur.map_or("--:--".into(), clock);
+        c.text_center(&ctx.text, Face::Body, &format!("/ {total}"), rx, ry + 20.0, 16.0, cv::SUB);
+
+        let x = rx + outer + 16.0;
+        ctx.text.need(&self.entry.title);
+        let title = ctx.text.fit(Face::Title, &self.entry.title, 24.0, cv::W - 24.0 - x);
+        c.text_mid(&ctx.text, Face::Title, &title, x, 46.0, 24.0, cv::TEXT);
+        ctx.text.need(&item.title);
+        let now = ctx.text.fit(Face::Body, &item.title, 20.0, cv::W - 24.0 - x);
+        c.text_mid(&ctx.text, Face::Body, &now, x, 78.0, 20.0, cv::ACCENT_HI);
+        let mut extras = vec![format!("{} / {}", self.current + 1, self.queue.len()), speed_label(self.rate)];
         if self.repeat {
             extras.push(t("repeat").into());
         }
         if let Some(left) = self.bedtime {
             extras.push(format!("{} {}", t("bedtime"), clock(left)));
         }
-        c.text_right(&ctx.text, Face::Body, &extras.join(" · "), 616.0, 145.0, 14.0, cv::DIM);
+        let extras = ctx.text.fit(Face::Body, &extras.join(" · "), 17.0, cv::W - 24.0 - x);
+        c.text_mid(&ctx.text, Face::Body, &extras, x, 106.0, 17.0, cv::SUB);
 
-        let (top, row, rows) = (236.0, 34.0, 6usize);
-        let first = self.focus.saturating_sub(rows / 2).min(self.queue.len().saturating_sub(rows));
-        for (n, q) in self.queue.iter().enumerate().skip(first).take(rows) {
-            let y = top + row * (n - first) as f32;
-            if n == self.focus {
-                c.fill(16.0, y, 608.0, row - 4.0, 10.0, cv::SURFACE_HI);
-                c.outline(16.0, y, 608.0, row - 4.0, 10.0, 2.0, cv::ACCENT);
+        // The queue, below the ring.
+        let n = self.queue.len();
+        self.rows.focus = self.focus;
+        self.rows.step(ctx.dt, n);
+        let (lw, top, row) = (cv::W - 16.0 - LIST_X, 150.0, 44.0);
+        c.clip(LIST_X - 6.0, top - 4.0, lw + 12.0, ROWS as f32 * row + 6.0);
+        let hy = self.rows.bar_y(top, row);
+        c.fill(LIST_X, hy, lw, row - 6.0, 14.0, alpha(cv::SURFACE_HI, 0.92));
+        widgets::focus_ring(ctx, c, LIST_X, hy, lw, row - 6.0, 14.0, 1.0);
+        for k in self.rows.visible(n) {
+            let q = &self.queue[k];
+            let y = self.rows.y(k, top, row);
+            let ry = y + (row - 6.0) / 2.0;
+            let current = k == self.current;
+            if current && playing {
+                for b in 0..3 {
+                    let hgt = 6.0 + 10.0 * ((time * 7.0 + b as f32 * 1.9).sin() * 0.5 + 0.5);
+                    c.fill(LIST_X + 14.0 + b as f32 * 7.0, ry + 8.0 - hgt, 4.0, hgt, 2.0, cv::ACCENT_HI);
+                }
+            } else {
+                c.text_center(&ctx.text, Face::Body, &format!("{}", k + 1), LIST_X + 24.0, ry, 18.0, cv::FAINT);
             }
-            let color = if n == self.current { cv::ACCENT_HI } else { cv::TEXT };
-            let label = q.title.clone();
-            ctx.text.need(&label);
-            let label = ctx.text.fit(Face::Body, &label, 16.0, 540.0);
-            c.text_mid(&ctx.text, Face::Body, &format!("{}", n + 1), 30.0, y + (row - 4.0) / 2.0, 14.0, cv::FAINT);
-            c.text_mid(&ctx.text, Face::Body, &label, 66.0, y + (row - 4.0) / 2.0, 16.0, color);
+            ctx.text.need(&q.title);
+            let label = ctx.text.fit(Face::Body, &q.title, 21.0, lw - 64.0);
+            let color = if current { cv::ACCENT_HI } else { cv::TEXT };
+            c.text_mid(&ctx.text, Face::Body, &label, LIST_X + 50.0, ry, 21.0, color);
         }
+        c.unclip();
+
         if self.menu.is_none() {
+            let a = if self.focus != self.current {
+                t("play")
+            } else {
+                t(if playing { "pause" } else { "play" })
+            };
             widgets::hints(
                 ctx,
                 c,
-                &[
-                    ("A", t(if playing { "pause" } else { "play" })),
-                    ("Y", t("listen")),
-                    ("X", t("menu")),
-                    ("L", t("prev")),
-                    ("R", t("next")),
-                    ("B", t("back")),
-                ],
+                &[("A", a), ("L R", t("prev_next")), ("Y", t("screen_off")), ("X", t("menu")), ("B", t("back"))],
             );
         }
         if let Some(menu) = &self.menu {

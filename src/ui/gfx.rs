@@ -46,6 +46,8 @@ pub enum Job {
     File { key: String, path: PathBuf, max: (u32, u32), save: Option<PathBuf> },
     /// Writes pixels as a PNG.
     Save { path: PathBuf, pixels: Pixels },
+    /// Runs a drawing task, which returns pictures by key.
+    Task(Box<dyn FnOnce() -> Vec<(String, Option<Pixels>)> + Send>),
 }
 
 pub struct Done {
@@ -83,6 +85,13 @@ impl Loader {
                     Job::Save { path, pixels } => {
                         let _ = shelf::images::save_png(&path, &pixels);
                     }
+                    Job::Task(run) => {
+                        for (key, pixels) in run() {
+                            if tx.send(Done { key, pixels }).is_err() {
+                                return;
+                            }
+                        }
+                    }
                 }
             }
         });
@@ -95,5 +104,49 @@ impl Loader {
 
     pub fn done(&self) -> Vec<Done> {
         self.done.try_iter().collect()
+    }
+}
+
+/// An off-screen picture to draw into, such as a card with its title, which
+/// is then drawn as one texture (turned in 3D, faded, scaled).
+pub struct Target {
+    pub rt: ffi::RenderTexture2D,
+}
+
+impl Target {
+    pub fn new(width: u32, height: u32) -> Target {
+        let rt = unsafe { ffi::LoadRenderTexture(width.max(1) as i32, height.max(1) as i32) };
+        unsafe { ffi::SetTextureFilter(rt.texture, ffi::TextureFilter::TEXTURE_FILTER_BILINEAR as i32) };
+        Target { rt }
+    }
+
+    pub fn width(&self) -> i32 {
+        self.rt.texture.width
+    }
+
+    pub fn height(&self) -> i32 {
+        self.rt.texture.height
+    }
+
+    /// Draws into the target with `draw`, from a clear transparent start.
+    /// Alpha is kept as drawn, so a card's rounded corners stay clear.
+    pub fn paint(&mut self, clear: ffi::Color, draw: impl FnOnce()) {
+        unsafe {
+            ffi::BeginTextureMode(self.rt);
+            ffi::ClearBackground(clear);
+            ffi::rlSetBlendFactorsSeparate(0x0302, 0x0303, 1, 0x0303, 0x8006, 0x8006);
+            ffi::BeginBlendMode(ffi::BlendMode::BLEND_CUSTOM_SEPARATE as i32);
+        }
+        draw();
+        unsafe {
+            ffi::EndBlendMode();
+            ffi::EndTextureMode();
+        }
+    }
+}
+
+impl Drop for Target {
+    fn drop(&mut self) {
+        unsafe { ffi::UnloadRenderTexture(self.rt) };
     }
 }

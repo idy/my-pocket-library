@@ -11,6 +11,7 @@ use super::playback::{self, speed_label, SPEEDS};
 use super::session::Session;
 use super::text::Face;
 use super::widgets::{self, Menu, MenuAction};
+use shelf::anim::Spring;
 use raylib_sys::Texture2D;
 use shelf::gst::Player;
 use shelf::i18n::{clock, t};
@@ -51,6 +52,11 @@ pub struct Reader {
     rate: f64,
     menu: Option<Menu>,
     overlay_until: f64,
+    /// The page drawn last, the page turned away from, and the turn of the
+    /// page coming in.
+    shown_page: u32,
+    from_page: u32,
+    flip: Spring,
     failed: Option<String>,
     scale: f32,
 }
@@ -83,6 +89,9 @@ impl Reader {
             rate: 1.0,
             menu: None,
             overlay_until: ctx.time + OVERLAY,
+            shown_page: 0,
+            from_page: 0,
+            flip: Spring::soft(0.0),
             failed: None,
             scale: Canvas::now().scale(),
         };
@@ -473,7 +482,35 @@ impl Screen for Reader {
         match self.current() {
             Some((tex, h)) => match self.fit {
                 Fit::Page => {
-                    c.texture_fit(&tex, 0.0, 0.0, cv::W, cv::H, cv::WHITE);
+                    // A new page swings in from the side it came from, while
+                    // the one it replaces swings out the other way.
+                    if self.shown_page != self.page {
+                        let toward = if self.page > self.shown_page { 1.0 } else { -1.0 };
+                        if self.shown_page != 0 {
+                            self.flip.snap(toward * 26.0);
+                            self.flip.to(0.0);
+                        }
+                        self.from_page = self.shown_page;
+                        self.shown_page = self.page;
+                    }
+                    self.flip.step(ctx.dt);
+                    let turn = self.flip.value;
+                    let away = (turn.abs() / 26.0).min(1.0);
+                    let page_at = |tex: &Texture2D, turn: f32, a: f32| {
+                        let (tw, th) = (tex.width.max(1) as f32, tex.height.max(1) as f32);
+                        let away = (turn.abs() / 26.0).min(1.0);
+                        let k = (cv::W / tw).min(cv::H / th) * (1.0 - 0.1 * away);
+                        c.turned(tex, cv::W / 2.0 + turn * 4.0, cv::H / 2.0, tw * k, th * k, -turn, alpha(cv::WHITE, a), false);
+                    };
+                    if away > 0.01 {
+                        let old = self.textures.get(&(self.from_page, fit_index(self.fit)));
+                        if let Some(old) = old.filter(|_| self.from_page != self.page) {
+                            let toward = if self.page > self.from_page { 1.0 } else { -1.0 };
+                            let out = turn - toward * 26.0;
+                            page_at(old, out, away);
+                        }
+                    }
+                    page_at(&tex, turn, 1.0 - away * 0.6);
                 }
                 Fit::Width => {
                     let max_scroll = (h - cv::H).max(0.0);
@@ -494,15 +531,17 @@ impl Screen for Reader {
                 c.text_center(&ctx.text, Face::Body, &s, cv::W / 2.0, cv::H / 2.0, 18.0, cv::DIM);
             }
         }
-        let show = ctx.time < self.overlay_until || self.menu.is_some();
+        let show = if self.menu.is_some() { 1.0 } else { (((self.overlay_until - ctx.time) / 0.3) as f32).clamp(0.0, 1.0) };
         let playing = self.playing();
-        if show {
-            c.fill(0.0, 0.0, cv::W, 40.0, 0.0, alpha(cv::BLACK, 0.6));
-            ctx.text.need(&self.entry.title);
-            let title = ctx.text.fit(Face::Bold, &self.entry.title, 17.0, 430.0);
-            c.text_mid(&ctx.text, Face::Bold, &title, 16.0, 20.0, 17.0, cv::TEXT);
+        if show > 0.0 {
+            c.gradient_v(0.0, 0.0, cv::W, 76.0, alpha(cv::BLACK, 0.78 * show), alpha(cv::BLACK, 0.0));
+            c.gradient_v(0.0, 380.0, cv::W, 100.0, alpha(cv::BLACK, 0.0), alpha(cv::BLACK, 0.8 * show));
             let total = if self.pages > 0 { self.pages.to_string() } else { "…".into() };
-            c.text_right(&ctx.text, Face::Bold, &format!("{} / {total}", self.page), 624.0, 20.0, 17.0, cv::ACCENT_HI);
+            let pages = format!("{} / {total}", self.page);
+            let left = c.text_right(&ctx.text, Face::Bold, &pages, cv::W - 24.0, 30.0, 22.0, alpha(cv::ACCENT_HI, show));
+            ctx.text.need(&self.entry.title);
+            let title = ctx.text.fit(Face::Bold, &self.entry.title, 22.0, left - 24.0 - 24.0);
+            c.text_mid(&ctx.text, Face::Bold, &title, 24.0, 30.0, 22.0, alpha(cv::TEXT, show));
             let audio = self.track.map(|i| {
                 let tr = &self.entry.tracks[i];
                 shelf::i18n::track_label(shelf::i18n::lang(), tr.page, tr.part, &tr.title)
@@ -515,19 +554,21 @@ impl Screen for Reader {
             hints.push(("X", t("menu")));
             hints.push(("B", t("back")));
             if self.menu.is_none() {
-                widgets::hints(ctx, c, &hints);
+                widgets::hints_faded(ctx, c, &hints, show);
             }
             if let (Some(title), Some(p)) = (audio, &self.player) {
                 ctx.text.need(&title);
                 let label = format!("{title}  {}", clock(p.position()));
-                let label = ctx.text.fit(Face::Body, &label, 14.0, 250.0);
-                c.text_right(&ctx.text, Face::Body, &label, 624.0, widgets::HINT_Y + 14.0, 14.0, cv::ACCENT_HI);
+                let label = ctx.text.fit(Face::Body, &label, 20.0, 560.0);
+                c.text_right(&ctx.text, Face::Body, &label, cv::W - 24.0, 404.0, 20.0, alpha(cv::ACCENT_HI, show));
             } else if !self.entry.tracks.is_empty() && self.page_tracks(self.page).is_empty() {
-                c.text_right(&ctx.text, Face::Body, t("no_audio"), 624.0, widgets::HINT_Y + 14.0, 14.0, cv::FAINT);
+                c.text_right(&ctx.text, Face::Body, t("no_audio"), cv::W - 24.0, 404.0, 20.0, alpha(cv::SUB, show));
             }
-        } else if playing {
-            c.circle(cv::W - 22.0, 22.0, 13.0, alpha(cv::BLACK, 0.5));
-            widgets::play_icon(c, cv::W - 22.0, 22.0, 12.0, true, cv::ACCENT_HI);
+        }
+        if playing && show < 1.0 {
+            let a = 1.0 - show;
+            c.circle(cv::W - 28.0, 28.0, 18.0, alpha(cv::BLACK, 0.5 * a));
+            widgets::play_icon(c, cv::W - 28.0, 28.0, 16.0, true, alpha(cv::ACCENT_HI, a));
         }
         if let Some(menu) = &self.menu {
             menu.draw(ctx, c);

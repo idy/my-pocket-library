@@ -10,6 +10,7 @@ use super::app::Ctx;
 use super::canvas::{self as cv, alpha, Canvas};
 use super::input::Button;
 use super::text::Face;
+use shelf::anim::{ease_out_back, ease_out_cubic, lerp};
 use shelf::i18n::t;
 use shelf::power::{Hold, PowerEvent};
 
@@ -87,23 +88,33 @@ impl Lock {
     }
 
     /// The lit lock screen, over whatever plays.
-    pub fn draw(&self, ctx: &Ctx, c: &Canvas, title: &str, detail: &str) {
+    pub fn draw(&self, ctx: &mut Ctx, c: &Canvas, title: &str, detail: &str) {
         if !self.locked || self.dark() {
             return;
         }
         c.fill(0.0, 0.0, cv::W, cv::H, 0.0, cv::rgb(0x0b0c0f));
-        let title = ctx.text.fit(Face::Title, title, 22.0, 560.0);
-        c.text_center(&ctx.text, Face::Title, &title, cv::W / 2.0, 92.0, 22.0, cv::TEXT);
-        let detail = ctx.text.fit(Face::Body, detail, 16.0, 560.0);
-        c.text_center(&ctx.text, Face::Body, &detail, cv::W / 2.0, 124.0, 16.0, cv::DIM);
-        let (cx, cy) = (cv::W / 2.0, 250.0);
-        c.ring(cx, cy, 52.0, 60.0, 0.0, 360.0, alpha(cv::WHITE, 0.12));
+        // Lit by a press: everything rises in, and the hint nudges once.
+        let lit = (WAKE_SECONDS - (self.wake_until - self.now)) as f32;
+        let e = ease_out_cubic(lit / 0.35);
+        let dy = (1.0 - e) * 18.0;
+        ctx.text.need(title);
+        ctx.text.need(detail);
+        let title = ctx.text.fit(Face::Title, title, 28.0, 580.0);
+        c.text_center(&ctx.text, Face::Title, &title, cv::W / 2.0, 82.0 + dy, 28.0, alpha(cv::TEXT, e));
+        let detail = ctx.text.fit(Face::Body, detail, 22.0, 580.0);
+        c.text_center(&ctx.text, Face::Body, &detail, cv::W / 2.0, 122.0 + dy, 22.0, alpha(cv::SUB, e));
+        let (cx, cy) = (cv::W / 2.0, 248.0);
+        let breathe = 1.0 + 0.04 * (self.now as f32 * 3.0).sin() * (1.0 - self.ring);
+        let pop = 1.0 + 0.08 * self.ring;
+        c.ring(cx, cy, 58.0, 68.0, 0.0, 360.0, alpha(cv::WHITE, 0.12 * e));
         if self.ring > 0.0 {
-            c.ring(cx, cy, 52.0, 60.0, -90.0, -90.0 + 360.0 * self.ring, cv::SUCCESS);
+            c.ring(cx, cy, 58.0, 68.0, -90.0, -90.0 + 360.0 * self.ring, cv::SUCCESS);
         }
-        c.circle(cx, cy, 40.0, if self.ring > 0.0 { cv::SUCCESS } else { cv::rgb(0x2f9e6f) });
-        c.text_center(&ctx.text, Face::Title, "A", cx, cy, 40.0, cv::ON_ACCENT);
-        c.text_center(&ctx.text, Face::Bold, t("unlock_hint"), cv::W / 2.0, 352.0, 22.0, cv::TEXT);
-        c.text_center(&ctx.text, Face::Body, t("locked"), cv::W / 2.0, 392.0, 15.0, cv::FAINT);
+        let r = 46.0 * breathe * pop * lerp(0.7, 1.0, ease_out_back(lit / 0.4));
+        c.circle(cx, cy, r, if self.ring > 0.0 { cv::SUCCESS } else { cv::rgb(0x2f9e6f) });
+        c.text_center(&ctx.text, Face::Title, "A", cx, cy + 1.0, 46.0 * pop, cv::ON_ACCENT);
+        let wiggle = (lit * 18.0).sin() * 6.0 * (1.0 - (lit / 0.6).clamp(0.0, 1.0));
+        c.text_center(&ctx.text, Face::Bold, t("unlock_hint"), cv::W / 2.0 + wiggle, 360.0, 30.0, alpha(cv::TEXT, e));
+        c.text_center(&ctx.text, Face::Body, t("locked"), cv::W / 2.0, 404.0, 20.0, alpha(cv::FAINT, e));
     }
 }

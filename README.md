@@ -12,8 +12,9 @@ My Pocket Library is a Gizlet app for children learning English from their own f
 
 ## Features
 
-- **The library is a folder.** The TF2 card wherever it is mounted, or one folder chosen in Settings. Its folders are the shelf; each folder of media is a book (a PDF or numbered images), an album or a video set. Audio named `p012-1 Title.mp3` belongs to page 12. The format is in [docs/library-format.md](docs/library-format.md) ([中文](docs/library-format.zh-CN.md)).
+- **The library is a folder.** The TF2 card wherever it is mounted, or one folder chosen in Settings. Its folders are the shelf, a row of covers turned like a carousel, each in its own shape; X searches every title, tag and level. Each folder of media is a book (a PDF or numbered images), an album or a video set. Audio named `p012-1 Title.mp3` belongs to page 12. The format is in [docs/library-format.md](docs/library-format.md) ([中文](docs/library-format.zh-CN.md)).
 - **Read along.** A picture book (one track a page) plays each page and turns it when the audio ends. A textbook plays a page's parts on A. Whole page or fit-width scrolling, 1×/0.75×/0.5× speed with the pitch kept, and repeat.
+- **Read the words.** A talk or story with `subtitles.srt` shows its lines in time with the audio, the one being spoken large; one with only `article.txt` scrolls along. Their PDFs are left for printing.
 - **Listen.** Y plays an album, a book's audio or a video's sound in order. After a few seconds the screen locks and the backlight turns off while it plays. Volume keys work while locked; any other button, the power key included, lights the screen with "Hold A to unlock", and holding A for two seconds unlocks. A bedtime timer fades out and puts the handheld to sleep.
 - **Watch.** Full-screen video, continuing to the next and resuming where it stopped.
 - **Progress per profile.** Position, percentage, finished and how often, first and last opened, time spent in all and per mode, kept in the profile's save folder as an append-only log. Items are known by content, so progress follows renamed and moved files and survives deletion.
@@ -30,13 +31,13 @@ This example writes to `./xxx-shelf` next to `./xxx`. You can specify a differen
 
 | Handheld | Keyboard | Does |
 | --- | --- | --- |
-| D-pad | Arrows or WASD | Move; turn pages (Left/Right) and scroll (Up/Down) in a book; seek ±10 s while playing |
+| D-pad | Arrows or WASD | Move; turn pages (Left/Right) and scroll (Up/Down) in a book; previous and next line of subtitles; seek ±10 s while playing |
 | A | Enter, K or Space | Open; play or pause; hold 2 s to unlock |
 | B | Escape, J or Backspace | Back within the library |
 | Fn | Close the window | Exit to the Launcher |
-| X | I or Tab | Options: display, speed, repeat, auto turn, bedtime |
+| X | I or Tab | Search on the shelf; elsewhere options: display, speed, repeat, auto turn, bedtime |
 | Y | U | Listen with the screen locking |
-| L / R | Q / E | Switch tabs on the home screen; previous and next track |
+| L / R | Q / E | Ten covers at a time on the shelf; previous and next track |
 | Volume | `-` / `=` | Volume, also while locked |
 | Power | P | Lights the locked screen |
 

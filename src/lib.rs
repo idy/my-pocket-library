@@ -3,18 +3,22 @@
 //! index, reading progress, settings, the TF2 card, and the players and PDF
 //! renderer it loads at run time.
 
+pub mod anim;
+pub mod art;
 pub mod gst;
 pub mod i18n;
 pub mod id;
 pub mod images;
 pub mod index;
 pub mod library;
+pub mod mp3;
 pub mod natural;
 pub mod pdf;
 pub mod places;
 pub mod power;
 pub mod progress;
 pub mod settings;
+pub mod srt;
 pub mod volume;
 
 use std::path::PathBuf;

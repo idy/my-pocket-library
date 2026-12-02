@@ -12,9 +12,17 @@
 //! files are plain tracks. `cover.jpg` or `cover.png` is the cover, and the
 //! optional `book.json` sets `title`, `series`, `level`, `kind` (`picture`
 //! or `textbook`) and `auto_turn`.
+//!
+//! An item's text is `subtitles.srt`, timed against its audio played in
+//! order as one recording, or `article.txt`; either may start with a dot.
+//! A book or album with subtitles reads as captions instead of pages, and
+//! so does one with only an article when `.material.json` names a `kind`
+//! other than `picture-book` or `textbook`: transcripts of talks and long
+//! stories are printed from their PDF, not read from the screen.
 
 use crate::natural;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 pub const AUDIO: &[&str] = &["mp3", "m4a", "aac", "ogg", "oga", "opus", "flac", "wav"];
@@ -131,6 +139,14 @@ pub struct Found {
     pub videos: Vec<String>,
     pub cover: Option<String>,
     pub meta: Meta,
+    /// The subtitles and the article, by file name.
+    pub subtitles: Option<String>,
+    pub article: Option<String>,
+    /// The `kind` of `.material.json`, such as `picture-book` or `podcast`.
+    pub material_kind: Option<String>,
+    /// Its `tags` and `difficulty.level`, shown on the shelf and searched.
+    pub tags: Vec<String>,
+    pub difficulty: Option<String>,
     /// Problems the checker reports: unreadable `book.json`, extra PDFs,
     /// audio for pages the book lacks.
     pub warnings: Vec<String>,
@@ -150,6 +166,15 @@ impl Found {
     /// The item's title: `book.json`'s, else the folder's name.
     pub fn title(&self) -> String {
         self.meta.title.clone().unwrap_or_else(|| self.dir.rsplit('/').next().unwrap_or("").to_string())
+    }
+
+    /// Whether the item reads as its text rather than its pages.
+    pub fn transcript(&self) -> bool {
+        if self.kind() == Kind::Video {
+            return false;
+        }
+        let prose = self.material_kind.as_deref().is_some_and(|k| !matches!(k, "picture-book" | "textbook"));
+        self.subtitles.is_some() || (self.article.is_some() && prose)
     }
 
     /// Every media file, the main one first: the PDF or the first page, the
@@ -203,8 +228,37 @@ fn is_cover(name: &str) -> bool {
     stem(name).eq_ignore_ascii_case("cover")
 }
 
+/// The file in `names` called `want`, with or without a leading dot.
+fn text_file(names: &[String], want: &str) -> Option<String> {
+    let mut found: Vec<&String> =
+        names.iter().filter(|n| n.strip_prefix('.').unwrap_or(n).eq_ignore_ascii_case(want)).collect();
+    found.sort_by_key(|n| n.starts_with('.'));
+    found.first().map(|n| n.to_string())
+}
+
+/// What the shelf shows of `.material.json`: its `kind`, `tags` and
+/// `difficulty.level`. Anything that does not read is left out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Material {
+    pub kind: Option<String>,
+    pub tags: Vec<String>,
+    pub level: Option<String>,
+}
+
+pub fn material(text: &str) -> Material {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else { return Material::default() };
+    let string = |v: Option<&serde_json::Value>| v.and_then(|v| v.as_str()).map(str::to_string);
+    let tags = value.get("tags").and_then(|t| t.as_array()).map(|a| a.iter().filter_map(|t| t.as_str()).map(str::to_string).collect());
+    Material {
+        kind: string(value.get("kind")),
+        tags: tags.unwrap_or_default(),
+        level: string(value.get("difficulty").and_then(|d| d.get("level"))),
+    }
+}
+
 /// What the files of one folder make, or nothing for a folder without media.
-/// `files` are the names of the folder's files; `book_json` its `book.json`.
+/// `files` are the names of the folder's files, hidden ones included;
+/// `book_json` its `book.json`.
 pub fn read_item(dir: &str, files: &[String], book_json: Option<&str>) -> Option<Found> {
     let mut names: Vec<String> = files.iter().filter(|n| visible(n)).cloned().collect();
     natural::sort(&mut names);
@@ -227,6 +281,8 @@ pub fn read_item(dir: &str, files: &[String], book_json: Option<&str>) -> Option
     if pdfs.is_empty() && found.pages.is_empty() && found.tracks.is_empty() && found.videos.is_empty() {
         return None;
     }
+    found.subtitles = text_file(files, "subtitles.srt");
+    found.article = text_file(files, "article.txt");
     if let Some(first) = pdfs.first() {
         found.pdf = Some(first.clone());
         if pdfs.len() > 1 {
@@ -271,22 +327,30 @@ pub fn page_warnings(found: &Found, pages: u32) -> Vec<String> {
 /// Every item under `root`, in the tree's natural order. Hidden folders are
 /// skipped; an item's own subfolders are not searched.
 pub fn walk(root: &Path) -> Vec<Found> {
-    let mut out = Vec::new();
-    walk_into(root, "", &mut out, 0);
-    out
+    walk_all(root).0
 }
 
-fn walk_into(dir: &Path, rel: &str, out: &mut Vec<Found>, depth: usize) {
+/// Every item under `root`, and the covers of the folders above items:
+/// `cover.jpg` or `cover.png` in a folder that is not itself an item, by the
+/// folder's path relative to the root.
+pub fn walk_all(root: &Path) -> (Vec<Found>, BTreeMap<String, String>) {
+    let mut out = Vec::new();
+    let mut covers = BTreeMap::new();
+    walk_into(root, "", &mut out, &mut covers, 0);
+    (out, covers)
+}
+
+fn walk_into(dir: &Path, rel: &str, out: &mut Vec<Found>, covers: &mut BTreeMap<String, String>, depth: usize) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut files = Vec::new();
     let mut folders = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        if !visible(&name) || name.contains(['\n', '\r']) {
+        if name.contains(['\n', '\r']) {
             continue;
         }
         let path = entry.path();
-        if path.is_dir() {
+        if path.is_dir() && visible(&name) {
             folders.push(name);
         } else if path.is_file() {
             files.push(name);
@@ -295,9 +359,19 @@ fn walk_into(dir: &Path, rel: &str, out: &mut Vec<Found>, depth: usize) {
     let book_json =
         files.iter().any(|n| n == "book.json").then(|| std::fs::read_to_string(dir.join("book.json")).ok()).flatten();
     if !rel.is_empty() {
-        if let Some(found) = read_item(rel, &files, book_json.as_deref()) {
+        if let Some(mut found) = read_item(rel, &files, book_json.as_deref()) {
+            if files.iter().any(|n| n == ".material.json") {
+                let m = std::fs::read_to_string(dir.join(".material.json")).map(|t| material(&t)).unwrap_or_default();
+                found.material_kind = m.kind;
+                found.tags = m.tags;
+                found.difficulty = m.level;
+            }
             out.push(found);
             return;
+        }
+        natural::sort(&mut files);
+        if let Some(cover) = files.iter().find(|n| file_type(n) == Some(FileType::Image) && is_cover(n)) {
+            covers.insert(rel.to_string(), cover.clone());
         }
     }
     if depth >= 12 {
@@ -306,7 +380,7 @@ fn walk_into(dir: &Path, rel: &str, out: &mut Vec<Found>, depth: usize) {
     natural::sort(&mut folders);
     for name in folders {
         let child = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-        walk_into(&dir.join(&name), &child, out, depth + 1);
+        walk_into(&dir.join(&name), &child, out, covers, depth + 1);
     }
 }
 
@@ -368,6 +442,25 @@ mod tests {
     }
 
     #[test]
+    fn transcripts_read_as_text() {
+        let talk = read_item("Talk", &names(&["book.pdf", "p001.mp3", ".subtitles.srt", ".DS_Store"]), None).unwrap();
+        assert_eq!(talk.subtitles.as_deref(), Some(".subtitles.srt"));
+        assert_eq!(talk.tracks.len(), 1, "hidden files are not media");
+        assert!(talk.transcript());
+        let mut story = read_item("Story", &names(&["book.pdf", "01 Reading.mp3", ".article.txt"]), None).unwrap();
+        assert!(!story.transcript(), "an article alone keeps the pages");
+        let m = material(r#"{"version":1,"kind":"story","tags":["family",3],"difficulty":{"level":"A"}}"#);
+        assert_eq!((m.tags.clone(), m.level.as_deref()), (vec!["family".to_string()], Some("A")));
+        assert_eq!(material("not json"), Material::default());
+        story.material_kind = m.kind;
+        assert!(story.transcript());
+        story.material_kind = Some("picture-book".into());
+        assert!(!story.transcript());
+        let clip = read_item("Clip", &names(&["a.mp4", "subtitles.srt"]), None).unwrap();
+        assert!(!clip.transcript(), "videos keep playing as videos");
+    }
+
+    #[test]
     fn textbooks_do_not_turn_pages_by_themselves() {
         let parts = read_item("PEP", &names(&["book.pdf", "p012-1 Talk.mp3", "p012-2 Chant.mp3"]), None).unwrap();
         assert_eq!(parts.tracks.iter().map(|t| t.part).collect::<Vec<_>>(), [Some(1), Some(2)]);
@@ -417,12 +510,17 @@ mod tests {
             std::fs::write(root.join(dir).join(file), b"x").unwrap();
         }
         std::fs::write(root.join("loose.mp3"), b"x").unwrap();
+        std::fs::write(root.join("绘本/cover.JPG"), b"x").unwrap();
+        std::fs::write(root.join("绘本/RAZ/Level A/Big and Small/cover.jpg"), b"x").unwrap();
+        std::fs::write(root.join("cover.png"), b"x").unwrap();
         let items = walk(&root);
         let dirs: Vec<&str> = items.iter().map(|f| f.dir.as_str()).collect();
         assert_eq!(
             dirs,
             ["儿歌/Super Simple", "绘本/RAZ/Level A/Big and Small", "绘本/RAZ/Level B/Cats", "视频/Peppa"]
         );
+        let (_, covers) = walk_all(&root);
+        assert_eq!(covers.into_iter().collect::<Vec<_>>(), [("绘本".to_string(), "cover.JPG".to_string())]);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

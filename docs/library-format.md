@@ -18,8 +18,13 @@ the library folder are not read either.
 | Album | Audio files only | A track list |
 | Video set | Video files, and no pages | A list of videos, played one after another |
 
-`cover.jpg` or `cover.png` is the item's cover. Without one, a book shows its
-first page and other items a drawn icon.
+`cover.jpg` or `cover.png` is the item's cover, and a folder's own cover is
+its card on the shelf. The shelf shows each cover whole, in its own shape;
+tall 3:4 pictures without words suit it best, as the title is written below.
+An item without a cover shows its first page; an album, a video set or an
+item read as text without one takes the cover of the nearest folder above
+it, and otherwise a drawn icon. A folder without a cover shows its first
+books' covers fanned out.
 
 ## Audio for pages
 
@@ -42,6 +47,22 @@ Plain tracks play in natural order (`2` before `10`) after the page tracks.
   page, and the end of a page's audio turns to the next page.
 - **Textbooks.** Otherwise A plays the page's tracks, and pages turn only
   by hand.
+
+## Text
+
+An item can carry its words as `subtitles.srt`, timed against its audio
+played in order as one recording (so `p001.mp3` … `p004.mp3` share one
+timeline), or as `article.txt` in UTF-8. Either name may start with a dot.
+
+- **With subtitles**, a book or album opens as captions instead of pages:
+  the line being spoken is large, the lines around it smaller, and Left and
+  Right go to the previous and next line. Its PDF is left for printing.
+- **With only an article**, it opens as text that scrolls with the audio
+  when `.material.json` names a `kind` other than `picture-book` or
+  `textbook`, such as `story` or `podcast`. Otherwise it keeps its pages.
+
+Without its own `cover.jpg`, an item read as text never shows its first
+page: it takes its folder's cover, as above.
 
 ## book.json
 

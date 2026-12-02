@@ -15,10 +15,10 @@ shot() {
     SHELF_TF2="$root/samples/library" GIZLET_SAVE_DIR="$save" GIZLET_LANG=zh-CN \
         SHELF_SCRIPT="$2" SHELF_CAPTURE="$out/$1.png" ./target/debug/shelf
 }
-shot shelf "A A wait:1"
-shot reader "A A Right A wait:1 Right"
-shot listen "Right Right A A A Y wait:0.3"
-shot unlock "A A Right Y wait:6.5 B"
-shot recent "R wait:0.5"
-shot settings "R R Down Down Down Down"
+shot shelf "A wait:1.5"
+shot reader "A A A Right A wait:0.5"
+shot listen "A A A Y wait:1.5"
+shot unlock "A A A Y wait:6.5 B"
+shot recent "Right A wait:1"
+shot settings "Right Right A wait:1"
 echo "$out"

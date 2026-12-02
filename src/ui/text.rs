@@ -28,9 +28,32 @@ pub struct Text {
     fallback_chars: BTreeSet<char>,
     /// The size the fonts were rasterized at, per logical unit of size.
     scale: f32,
+    /// How much larger the fallback's glyphs are drawn, and how far they
+    /// move down as a fraction of the size, so Chinese matches the Latin
+    /// text beside it.
+    fallback_scale: f32,
+    fallback_drop: f32,
 }
 
-const SIZE: f32 = 32.0;
+/// The ink of `c` in `font`: its top and height, as fractions of the size.
+fn ink(font: &Font, c: char) -> Option<(f32, f32)> {
+    if !has(font, c) {
+        return None;
+    }
+    unsafe {
+        let i = ffi::GetGlyphIndex(*font, c as i32) as usize;
+        let g = *font.glyphs.add(i);
+        let r = *font.recs.add(i);
+        let base = font.baseSize.max(1) as f32;
+        Some((g.offsetY as f32 / base, r.height / base))
+    }
+}
+
+/// Large enough that the big text for children stays sharp.
+const SIZE: f32 = 44.0;
+/// raylib sizes a font by its line height; sizes here are em sizes, as on
+/// the web, which draw this much larger.
+pub const EM: f32 = 1.22;
 
 fn latin() -> Vec<i32> {
     let mut cps: Vec<i32> = (32..127).collect();
@@ -78,6 +101,8 @@ impl Text {
             fallback_path: path("DroidSansFallbackFull.ttf"),
             fallback_chars: BTreeSet::new(),
             scale,
+            fallback_scale: 1.0,
+            fallback_drop: 0.0,
         };
         text.need(extra);
         text
@@ -102,6 +127,7 @@ impl Text {
         }
         self.fallback_chars.extend(missing);
         self.fallback_chars.insert('?');
+        self.fallback_chars.insert('中');
         let mut cps: Vec<i32> = self.fallback_chars.iter().map(|&c| c as i32).collect();
         unsafe {
             if self.fallback.glyphCount > 0 {
@@ -109,20 +135,31 @@ impl Text {
             }
             self.fallback = load(&self.fallback_path, (SIZE * self.scale).round() as i32, &mut cps);
         }
+        // Chinese ink is drawn about 1.32 times the height of Latin capitals,
+        // as the system fonts of the design draw it, and centred on them.
+        if let (Some((cap_top, cap)), Some((han_top, han))) = (ink(&self.body, 'H'), ink(&self.fallback, '中')) {
+            if han > 0.0 && cap > 0.0 {
+                let k = (cap * 1.32 / han).clamp(0.8, 1.6);
+                self.fallback_scale = k;
+                self.fallback_drop = (cap_top + cap / 2.0) - k * (han_top + han / 2.0);
+            }
+        }
     }
 
-    fn glyph(&self, face: Face, c: char) -> (&Font, i32) {
+    /// The font that draws `c`, its code point there, and the size and
+    /// drop the glyph is drawn with.
+    fn glyph(&self, face: Face, c: char) -> (&Font, i32, f32, f32) {
         let primary = self.font(face);
         if has(primary, c) {
-            return (primary, c as i32);
+            return (primary, c as i32, 1.0, 0.0);
         }
         if face == Face::Title && has(&self.bold, c) {
-            return (&self.bold, c as i32);
+            return (&self.bold, c as i32, 1.0, 0.0);
         }
         if has(&self.fallback, c) {
-            return (&self.fallback, c as i32);
+            return (&self.fallback, c as i32, self.fallback_scale, self.fallback_drop);
         }
-        (&self.body, '?' as i32)
+        (&self.body, '?' as i32, 1.0, 0.0)
     }
 
     fn advance(font: &Font, cp: i32, size: f32) -> f32 {
@@ -136,10 +173,11 @@ impl Text {
 
     /// Width of `s` at `size` logical units, in logical units.
     pub fn measure(&self, face: Face, s: &str, size: f32) -> f32 {
+        let size = size * EM;
         s.chars()
             .map(|c| {
-                let (font, cp) = self.glyph(face, c);
-                Self::advance(font, cp, size)
+                let (font, cp, k, _) = self.glyph(face, c);
+                Self::advance(font, cp, size * k)
             })
             .sum()
     }
@@ -147,13 +185,21 @@ impl Text {
     /// Draws `s` with its top-left corner at the screen position `at`, `size`
     /// screen pixels high.
     pub fn draw(&self, face: Face, s: &str, at: Vector2, size: f32, color: Color) {
+        let size = size * EM;
         let mut x = at.x;
         for c in s.chars() {
-            let (font, cp) = self.glyph(face, c);
+            let (font, cp, k, drop) = self.glyph(face, c);
             if c != ' ' {
-                unsafe { ffi::DrawTextCodepoint(*font, cp, Vector2 { x, y: at.y }, size, color) };
+                let y = at.y + drop * size;
+                unsafe { ffi::DrawTextCodepoint(*font, cp, Vector2 { x, y }, size * k, color) };
+                // The fallback has one weight; bold text draws it twice, a
+                // little apart.
+                if face != Face::Body && std::ptr::eq(font, &self.fallback) {
+                    let bold = Vector2 { x: x + size * 0.028, y };
+                    unsafe { ffi::DrawTextCodepoint(*font, cp, bold, size * k, color) };
+                }
             }
-            x += Self::advance(font, cp, size);
+            x += Self::advance(font, cp, size * k);
         }
     }
 
@@ -187,5 +233,45 @@ impl Text {
             }
         }
         "…".into()
+    }
+
+    /// `s` broken into lines no wider than `width`: between words, and
+    /// after any character of a run of Chinese.
+    pub fn wrap(&self, face: Face, s: &str, size: f32, width: f32) -> Vec<String> {
+        let mut words: Vec<String> = Vec::new();
+        let mut word = String::new();
+        for c in s.chars() {
+            if c.is_whitespace() {
+                if !word.is_empty() && !word.ends_with(' ') {
+                    words.push(std::mem::take(&mut word));
+                }
+                if word.is_empty() {
+                    word.push(' ');
+                }
+            } else if c as u32 >= 0x2e80 {
+                word.push(c);
+                words.push(std::mem::take(&mut word));
+            } else {
+                word.push(c);
+            }
+        }
+        if !word.trim().is_empty() {
+            words.push(word);
+        }
+        let mut lines = Vec::new();
+        let mut line = String::new();
+        for word in words {
+            let joined = format!("{line}{word}");
+            if !line.trim().is_empty() && self.measure(face, joined.trim(), size) > width {
+                lines.push(line.trim().to_string());
+                line = word.trim_start().to_string();
+            } else {
+                line = joined;
+            }
+        }
+        if !line.trim().is_empty() {
+            lines.push(line.trim().to_string());
+        }
+        lines
     }
 }
