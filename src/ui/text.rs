@@ -51,6 +51,9 @@ fn ink(font: &Font, c: char) -> Option<(f32, f32)> {
 
 /// Large enough that the big text for children stays sharp.
 const SIZE: f32 = 44.0;
+/// Punctuation that stays with the character before it, and with the one after.
+const CLOSING: &str = "，。、；：！？）」』》〉】”’…,.;:!?)]";
+const OPENING: &str = "（「『《〈【“‘";
 /// raylib sizes a font by its line height; sizes here are em sizes, as on
 /// the web, which draw this much larger.
 pub const EM: f32 = 1.22;
@@ -237,6 +240,9 @@ impl Text {
 
     /// `s` broken into lines no wider than `width`: between words, and
     /// after any character of a run of Chinese.
+    /// `s` broken into lines no wider than `width`: between words, and
+    /// between Chinese characters, but never with closing punctuation at the
+    /// start of a line or opening punctuation at the end of one.
     pub fn wrap(&self, face: Face, s: &str, size: f32, width: f32) -> Vec<String> {
         let mut words: Vec<String> = Vec::new();
         let mut word = String::new();
@@ -248,6 +254,10 @@ impl Text {
                 if word.is_empty() {
                     word.push(' ');
                 }
+            } else if CLOSING.contains(c) && word.is_empty() && !words.is_empty() {
+                words.last_mut().unwrap().push(c);
+            } else if OPENING.contains(c) {
+                word.push(c);
             } else if c as u32 >= 0x2e80 {
                 word.push(c);
                 words.push(std::mem::take(&mut word));

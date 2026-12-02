@@ -1,10 +1,10 @@
 id = "io.gizlet.shelf"
 name = "My Pocket Library"
-version = "0.2.1"
+version = "0.3.0"
 kind = "app"
 category = "app"
 subcategories = ["learning"]
-description = "Picture books, textbooks, songs and videos from your own card, for children to read along, listen and watch. Pages turn with the audio, and listening locks the screen."
+description = "Read along with timed subtitles on Gizlet. Browse a library catalog, download one episode or a whole album, and listen offline."
 color = "#2F7DD1"
 license = "MIT"
 runtime = 1
@@ -23,7 +23,7 @@ screenshots = [
 zh-CN = "我的口袋图书馆"
 
 [descriptions]
-zh-CN = "读取你自己存储卡里的绘本、教材、儿歌和视频，让孩子边看边听、纯听或观看。绘本跟着朗读自动翻页，纯听时自动锁屏熄屏。"
+zh-CN = "在 Gizlet 上跟着字幕听读。浏览书库目录，下载单集或整张专辑，离线也能听。"
 
 [about]
 en = "store/about.en.md"

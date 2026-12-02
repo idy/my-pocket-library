@@ -1,6 +1,6 @@
 # My Pocket Library
 
-A Gizlet app for children to read along, listen to and watch their own English books, audio and video from a local folder. Setup, controls, and key files are in [README.md](README.md).
+A Gizlet app for children to read along with timed subtitles and listen offline. It reads a local library folder and can populate it from an online catalog. Setup and controls are in [README.md](README.md).
 
 ## Commands
 
@@ -20,13 +20,13 @@ Run these from the repository root. `./scripts/dev.sh test` must pass before eac
 - `gizlet.toml` describes the app for the Store and devices, as the [format specification](https://github.com/gizlet/gizlet/blob/main/docs/gizlet-toml.md) defines. Keep `id`, the package targets, and the save layout compatible with released versions.
 - A changed `version` on `main` publishes a Store release through CI. Change it only for an agreed release.
 - Design for the R36S: a 640×480 screen, every screen usable with the D-pad, A, and B, and keyboard equivalents on desktop. Confirm and back follow the Launcher's A/B setting in `GIZLET_SWAP_AB`.
-- Keep saves and app state under `GIZLET_SAVE_DIR`. Choose localized text from `GIZLET_LANG`.
+- Keep profile progress and settings under `GIZLET_SAVE_DIR`. The catalog and media belong to the library folder shared by profiles using that folder. Choose localized text from `GIZLET_LANG`.
 - Ship only code and assets the project may redistribute. Record each third-party asset in `ASSETS.md` and keep the license notices of copied code.
 - Keep `README.md` and this file current when commands, controls, structure, or rules change.
 
 ## Project rules
 
-- My Pocket Library never downloads or links to content. It reads the user's own folder and writes only to the save folder.
+- The shelf reads the local folder tree. Catalog sync adds directories and updates descriptions and covers while preserving installed media. Publish only content the project has rights to distribute. Keep the demo made from personal media on localhost.
 - Keep the save files compatible: `progress.jsonl` is append-only and never drops a record; `library.jsonl` can always be rebuilt. Item IDs are content IDs (`src/id.rs`); changing how they are computed loses every profile's progress.
 - The library format is documented in `docs/library-format.md` and `docs/library-format.zh-CN.md`; change both with `src/library.rs` and `tools/check-library.py`.
 - Load GStreamer and PDFium at run time; do not link them.

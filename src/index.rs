@@ -9,7 +9,7 @@
 //! card is out), nothing is scanned and nothing is marked.
 
 use crate::id::file_id;
-use crate::library::{self, Found, Kind, Meta, Track};
+use crate::library::{self, Dir, Episode, Found, Kind, Meta, Track};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
@@ -105,6 +105,8 @@ struct Header {
     scanned: i64,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     folders: BTreeMap<String, FolderCover>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    dirs: BTreeMap<String, Dir>,
 }
 
 /// A folder's own cover picture, for folders above items.
@@ -129,6 +131,8 @@ pub struct Index {
     pub entries: Vec<Entry>,
     /// Covers of the folders above items, by folder path.
     pub folders: BTreeMap<String, FolderCover>,
+    /// What folders say of themselves in `.pocket-dir.json`, by path.
+    pub dirs: BTreeMap<String, Dir>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -159,7 +163,7 @@ impl Index {
             return Index::default();
         };
         let entries = lines.filter_map(|l| serde_json::from_str::<Entry>(l).ok()).collect();
-        Index { root: header.root.into(), scanned: header.scanned, entries, folders: header.folders }
+        Index { root: header.root.into(), scanned: header.scanned, entries, folders: header.folders, dirs: header.dirs }
     }
 
     pub fn store(&self, save: &Path) -> std::io::Result<()> {
@@ -172,6 +176,7 @@ impl Index {
                 root: self.root.to_string_lossy().into_owned(),
                 scanned: self.scanned,
                 folders: self.folders.clone(),
+                dirs: self.dirs.clone(),
             };
             writeln!(out, "{}", serde_json::to_string(&header)?)?;
             for entry in &self.entries {
@@ -218,13 +223,14 @@ impl Index {
             HashMap::new()
         };
         let mut entries = Vec::new();
-        let (items, covers) = library::walk_all(root);
-        for found in items {
+        let tree = library::walk_all(root);
+        for found in tree.items {
             if let Some(entry) = entry_for(root, found, &known, now) {
                 entries.push(entry);
             }
         }
-        let folders: BTreeMap<String, FolderCover> = covers
+        let folders: BTreeMap<String, FolderCover> = tree
+            .covers
             .into_iter()
             .filter_map(|(dir, file)| {
                 let path = dir.split('/').fold(root.to_path_buf(), |p, part| p.join(part)).join(&file);
@@ -257,7 +263,47 @@ impl Index {
                 }
             }
         }
-        Ok(Index { root: root.to_path_buf(), scanned: now, entries, folders })
+        Ok(Index { root: root.to_path_buf(), scanned: now, entries, folders, dirs: tree.dirs })
+    }
+
+    /// The folder at `path`'s title: its `.pocket-dir.json` title in `lang`,
+    /// or for an album, which is one work, in the language it is in; else
+    /// its name.
+    pub fn dir_title(&self, path: &str, lang: &str) -> String {
+        let dir = self.dirs.get(path);
+        let lang = dir.filter(|d| d.kind == "album").and_then(|d| d.language.as_deref()).unwrap_or(lang);
+        match dir.and_then(|d| d.title(lang)) {
+            Some(title) => title.to_string(),
+            None => path.rsplit('/').next().unwrap_or(path).to_string(),
+        }
+    }
+
+    /// Where the folder at `path` goes among its siblings: by its `order`,
+    /// then folders without one, by name.
+    pub fn dir_order(&self, path: &str) -> i64 {
+        self.dirs.get(path).and_then(|d| d.order).unwrap_or(i64::MAX)
+    }
+
+    /// The folders described directly inside `path` (`""` for the root),
+    /// including those with nothing in them yet.
+    pub fn described_children<'a>(&'a self, path: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+        self.dirs.keys().map(String::as_str).filter(move |k| match k.rsplit_once('/') {
+            Some((parent, _)) => parent == path,
+            None => path.is_empty(),
+        })
+    }
+
+    /// The online albums' episodes not downloaded yet, at or under the
+    /// folder `path` (`""` for all), with the path of the album of each.
+    pub fn remote_episodes(&self, path: &str) -> Vec<(&str, &Episode)> {
+        let here: HashSet<&str> = self.present().map(|e| e.path.as_str()).collect();
+        let within = |k: &str| path.is_empty() || k == path || k.strip_prefix(path).is_some_and(|r| r.starts_with('/'));
+        self.dirs
+            .iter()
+            .filter(|(k, d)| d.kind == "album" && within(k))
+            .flat_map(|(k, d)| d.episodes.iter().map(move |e| (k.as_str(), e)))
+            .filter(|(k, e)| !here.contains(format!("{k}/{}", e.dir).as_str()))
+            .collect()
     }
 
     /// The items inside the folder at `path` (`""` for the root), at any depth.

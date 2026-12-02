@@ -1,6 +1,6 @@
 # My Pocket Library · 我的口袋图书馆
 
-My Pocket Library is a Gizlet app for children learning English from their own files: picture books, textbooks, songs and videos on the handheld's card. It reads along, listens with the screen off, and plays videos, and it keeps each profile's reading progress. It brings no content and never goes online.
+My Pocket Library is a Gizlet app for children to read along with timed subtitles and listen offline. It keeps each profile's reading progress. A library can come from local files or from an online catalog, and the installer ships without media.
 
 <p align="center">
   <img src="store/screenshots/shelf.png" width="48%" alt="The shelf, browsing a folder of picture books">&nbsp;
@@ -12,7 +12,8 @@ My Pocket Library is a Gizlet app for children learning English from their own f
 
 ## Features
 
-- **The library is a folder.** The TF2 card wherever it is mounted, or one folder chosen in Settings. Its folders are the shelf, a row of covers turned like a carousel, each in its own shape; X searches every title, tag and level. Each folder of media is a book (a PDF or numbered images), an album or a video set. Audio named `p012-1 Title.mp3` belongs to page 12. The format is in [docs/library-format.md](docs/library-format.md) ([中文](docs/library-format.zh-CN.md)).
+- **The library is a folder.** The TF2 card wherever it is mounted, or one folder chosen in Settings. Browse the cover carousel or choose chapters from a vertical list when they share an album cover. X searches titles, tags and levels. Existing local books, audio and videos still use the [library format](docs/library-format.md) ([中文](docs/library-format.zh-CN.md)).
+- **Download for offline use.** An online catalog adds folders to the local shelf and stores titles, descriptions and covers alongside them. Use **Update catalogue** in Settings to refresh it. Download an episode or a whole album and play it offline. Profiles pointing to the same library folder share downloads.
 - **Read along.** A picture book (one track a page) plays each page and turns it when the audio ends. A textbook plays a page's parts on A. Whole page or fit-width scrolling, 1×/0.75×/0.5× speed with the pitch kept, and repeat.
 - **Read the words.** A talk or story with `subtitles.srt` shows its lines in time with the audio, the one being spoken large; one with only `article.txt` scrolls along. Their PDFs are left for printing.
 - **Listen.** Y plays an album, a book's audio or a video's sound in order. After a few seconds the screen locks and the backlight turns off while it plays. Volume keys work while locked; any other button, the power key included, lights the screen with "Hold A to unlock", and holding A for two seconds unlocks. A bedtime timer fades out and puts the handheld to sleep.
@@ -79,6 +80,7 @@ SHELF_TF2=$PWD/samples/library ./scripts/dev.sh run
 | `GIZLET_SAVE_DIR` | The profile's save folder (`./save` by default) |
 | `GIZLET_LANG` | `zh-CN` for Chinese |
 | `SHELF_TF2` | A folder to treat as the TF2 card |
+| `SHELF_CATALOG` | Override the catalog URL, for example `http://127.0.0.1:8765/pocket-dir.json`. A `catalog=` entry in `settings.ini` also overrides the default |
 | `SHELF_WINDOW` | Window size, such as `1280x960` |
 | `SHELF_SCRIPT`, `SHELF_CAPTURE` | Scripted presses (`A A Right Y wait:6 A*2.2`) and a PNG written when they end; `tools/screenshots.sh` uses them |
 | `SHELF_PDFIUM`, `SHELF_GST_LIB` | Where to load PDFium and GStreamer from |
@@ -108,7 +110,8 @@ My Pocket Library ships only for Gizlet OS. On Windows and macOS it would need G
 | `src/progress.rs` | The progress log and its records |
 | `src/gst.rs`, `src/pdf.rs` | GStreamer and PDFium, loaded at run time |
 | `src/power.rs`, `src/volume.rs` | The power service client and the system volume |
-| `src/ui/` | Screens: `home`, `reader`, `playback`, `video`, `lock`, `picker` |
+| `src/online.rs` | Catalog sync and verified episode and album downloads |
+| `src/ui/` | Screens for browsing, reading along, playback, locking and settings |
 | `tools/` | [Library rebuilder](tools/README.md), checker and converter, sample library, screenshots |
 | `skill/shelf-library/` | [Agent instructions](skill/shelf-library/SKILL.md) for organizing and converting a local library |
 | `examples/art.rs` | Draws `store/icon.png` and `store/cover.png` |

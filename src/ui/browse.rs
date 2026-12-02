@@ -4,20 +4,37 @@
 //! are written below it. Left and Right turn one card and L and R ten; a
 //! row of four or more goes round without end. Folders come first; a
 //! folder's card shows its own `cover.jpg` or `cover.png`, else its first
-//! books' covers fanned out. X searches the whole library, by title,
-//! folder, tag and level, on an on-screen keyboard.
+//! books' covers fanned out, and its name is its `.pocket-dir.json` title.
+//! X searches the whole library, by title, folder, tag and level, on an
+//! on-screen keyboard.
+//!
+//! The home screen is the library's top row, with the book last read in
+//! front of it and the settings after it.
+//!
+//! An online album shows its episodes in the catalogue's order, those not
+//! downloaded yet dimmed with a cloud, and before them a card that
+//! downloads them all. A downloads an episode or the album in the
+//! background; their progress shows on their cards.
+//!
+//! A folder whose items have no covers of their own, such as the chapters
+//! of a book, is a list instead: the folder's cover on the left and its
+//! items on the right, chosen with Up and Down, L and R a page at a time.
 
 use super::app::{open_entry, Ctx, Nav, Screen};
 use super::canvas::{self as cv, alpha, Canvas};
 use super::covers::{Look, BOOK_RADIUS, CARD_H, CARD_RADIUS, CARD_W};
 use super::gfx::Target;
 use super::input::Button;
+use super::options::Options;
+use super::recent::Recent;
 use super::text::Face;
-use super::widgets;
+use super::widgets::{self, List};
 use shelf::anim::{ease_out_back, ease_out_cubic, lerp, Spring};
-use shelf::i18n::t;
+use shelf::art::Icon;
+use shelf::i18n::{code, size, t};
 use shelf::index::Entry;
-use shelf::library::Kind;
+use shelf::library::{Episode, Kind};
+use shelf::online::Task;
 
 /// The middle of the card in front.
 const CARD_X: f32 = 320.0;
@@ -39,11 +56,50 @@ const KEYS: [&[&str]; 4] = [
     &["4", "5", "6", "7", "8", "9", "space", "delete", "done"],
 ];
 const QUERY_MAX: usize = 24;
+/// The list of a folder whose items share its cover.
+const LIST_X: f32 = 244.0;
+const LIST_TOP: f32 = 70.0;
+const LIST_ROW: f32 = 64.0;
+const LIST_ROWS: usize = 5;
+const LIST_COVER: (f32, f32) = (22.0, 68.0);
 
 enum Cell {
-    /// A folder, its path, how many items it holds and its first few.
-    Folder { name: String, path: String, count: usize, books: Vec<Entry> },
+    /// A folder: its name on disk, its title, its path, how many items it
+    /// holds and its first few, what it says of itself, how many online
+    /// episodes under it are not downloaded, and whether it is an album.
+    Folder {
+        name: String,
+        title: String,
+        path: String,
+        count: usize,
+        books: Vec<Entry>,
+        about: Option<String>,
+        missing: usize,
+        album: bool,
+    },
     Item(Entry),
+    /// An episode of the online album at `album` not downloaded yet.
+    Remote { album: String, episode: Episode },
+    /// Downloads every episode of the album at `album` not there yet: how
+    /// many those are, of how many, and their size.
+    Pack { album: String, missing: usize, total: usize, bytes: u64 },
+    /// The book last read, on the home row.
+    Continue(Option<Entry>),
+    Settings,
+}
+
+impl Cell {
+    /// What stays the same for a card when the library changes under it.
+    fn key(&self) -> String {
+        match self {
+            Cell::Folder { path, .. } => path.clone(),
+            Cell::Item(e) => e.path.clone(),
+            Cell::Remote { album, episode } => format!("{album}/{}", episode.dir),
+            Cell::Pack { album, .. } => format!("{album}/\u{0}pack"),
+            Cell::Continue(_) => "\u{0}continue".into(),
+            Cell::Settings => "\u{0}settings".into(),
+        }
+    }
 }
 
 /// Where a card's book was drawn in its box, and its corner radius: what
@@ -61,6 +117,8 @@ struct Keys {
 
 pub struct Browse {
     path: Vec<String>,
+    /// Whether this is the home row, the library's top.
+    home: bool,
     /// The words searched for, when this shows a search.
     query: Option<String>,
     cells: Vec<Cell>,
@@ -79,6 +137,8 @@ pub struct Browse {
     shown: Vec<(usize, f32)>,
     faces: Vec<Target>,
     outlines: Vec<Outline>,
+    /// The list, when the items share the folder's cover.
+    list: Option<List>,
 }
 
 /// Where a card `d` places from the front is drawn: its offset from the
@@ -125,12 +185,20 @@ fn matches(ctx: &Ctx, query: &str) -> Vec<Entry> {
     if words.is_empty() {
         return Vec::new();
     }
+    let lang = code();
     let mut found: Vec<Entry> = ctx
         .index
         .present()
         .filter(|e| {
             let level = e.difficulty.as_deref().or(e.meta.level.as_deref()).unwrap_or("");
-            let hay = format!("{} {} {} {level}", e.title, e.path, e.tags.join(" ")).to_lowercase();
+            let mut folders = String::new();
+            let mut at = e.path.as_str();
+            while let Some((parent, _)) = at.rsplit_once('/') {
+                folders.push_str(&ctx.index.dir_title(parent, lang));
+                folders.push(' ');
+                at = parent;
+            }
+            let hay = format!("{} {} {folders} {} {level}", e.title, e.path, e.tags.join(" ")).to_lowercase();
             words.iter().all(|w| hay.contains(w.as_str()))
         })
         .cloned()
@@ -141,16 +209,26 @@ fn matches(ctx: &Ctx, query: &str) -> Vec<Entry> {
 
 impl Browse {
     pub fn new(ctx: &Ctx, path: Vec<String>) -> Browse {
-        Self::make(ctx, path, None)
+        let mut b = Self::blank(path, None, false);
+        b.refresh(ctx);
+        b
+    }
+
+    /// The home row, read once the app is running.
+    pub fn home() -> Browse {
+        Self::blank(Vec::new(), None, true)
     }
 
     fn search(ctx: &Ctx, query: String) -> Browse {
-        Self::make(ctx, Vec::new(), Some(query))
+        let mut b = Self::blank(Vec::new(), Some(query), false);
+        b.refresh(ctx);
+        b
     }
 
-    fn make(ctx: &Ctx, path: Vec<String>, query: Option<String>) -> Browse {
-        let mut b = Browse {
+    fn blank(path: Vec<String>, query: Option<String>, home: bool) -> Browse {
+        Browse {
             path,
+            home,
             query,
             cells: Vec::new(),
             generation: None,
@@ -163,13 +241,12 @@ impl Browse {
             shown: Vec::new(),
             faces: Vec::new(),
             outlines: Vec::new(),
-        };
-        b.refresh(ctx);
-        b
+            list: None,
+        }
     }
 
     fn wraps(&self) -> bool {
-        self.cells.len() >= WRAP
+        !self.home && self.list.is_none() && self.cells.len() >= WRAP
     }
 
     /// The cell in front.
@@ -189,10 +266,25 @@ impl Browse {
         }
         let first = self.generation.is_none();
         self.generation = Some(ctx.index_generation);
+        let was = (!first && !self.cells.is_empty()).then(|| (self.front(), self.cells[self.front()].key()));
         self.cells = match &self.query {
             Some(query) => matches(ctx, query).into_iter().map(Cell::Item).collect(),
             None => self.read_folder(ctx),
         };
+        let flat = self.query.is_none() && !self.home && !self.cells.is_empty() && self.cells.iter().all(shares_cover);
+        match (flat, &self.list) {
+            (true, None) => self.list = Some(List::new(LIST_ROWS)),
+            (false, _) => self.list = None,
+            _ => {}
+        }
+        // Keep the same card in front when cards came or went before it.
+        if let Some((old, key)) = was {
+            if let Some(new) = self.cells.iter().position(|c| c.key() == key) {
+                let delta = new as i64 - old as i64;
+                self.focus += delta;
+                self.pos.value += delta as f32;
+            }
+        }
         let n = self.cells.len() as i64;
         if n > 0 && !self.wraps() {
             self.focus = self.focus.rem_euclid(n);
@@ -200,10 +292,19 @@ impl Browse {
         if first || !self.wraps() {
             self.pos.snap(self.focus as f32);
         }
+        let n = self.cells.len();
+        if let Some(list) = &mut self.list {
+            if first {
+                list.jump(self.focus as usize, n);
+            } else {
+                list.focus = self.focus as usize;
+            }
+        }
     }
 
     fn read_folder(&self, ctx: &Ctx) -> Vec<Cell> {
         let depth = self.path.len();
+        let here = self.path.join("/");
         let mut folders: Vec<(String, usize, Vec<Entry>)> = Vec::new();
         let mut items: Vec<Entry> = Vec::new();
         for e in ctx.index.present() {
@@ -226,19 +327,75 @@ impl Browse {
             folders[i].1 += 1;
             folders[i].2.push(e.clone());
         }
-        folders.sort_by(|a, b| shelf::natural::compare(&a.0, &b.0));
+        for path in ctx.index.described_children(&here) {
+            let name = path.rsplit('/').next().unwrap_or(path);
+            if !folders.iter().any(|(n, _, _)| n == name) {
+                folders.push((name.to_string(), 0, Vec::new()));
+            }
+        }
+        let full = |name: &str| if here.is_empty() { name.to_string() } else { format!("{here}/{name}") };
+        folders.sort_by(|a, b| {
+            let (pa, pb) = (full(&a.0), full(&b.0));
+            ctx.index.dir_order(&pa).cmp(&ctx.index.dir_order(&pb)).then_with(|| shelf::natural::compare(&a.0, &b.0))
+        });
         items.sort_by(|a, b| shelf::natural::compare(&a.path, &b.path));
-        let here = self.path.join("/");
-        folders
-            .into_iter()
-            .map(|(name, count, mut books)| {
-                books.sort_by(|a, b| shelf::natural::compare(&a.path, &b.path));
-                books.truncate(6);
-                let path = if here.is_empty() { name.clone() } else { format!("{here}/{name}") };
-                Cell::Folder { name, path, count, books }
-            })
-            .chain(items.into_iter().map(Cell::Item))
-            .collect()
+        let lang = code();
+        let remote = ctx.index.remote_episodes(&here);
+        let missing_in = |path: &str| {
+            remote.iter().filter(|(album, _)| *album == path || album.strip_prefix(path).is_some_and(|r| r.starts_with('/'))).count()
+        };
+        let mut cells: Vec<Cell> = Vec::new();
+        if self.home {
+            let last = ctx.progress.recent().into_iter().find_map(|r| ctx.index.by_id(&r.id).filter(|e| !e.missing));
+            cells.push(Cell::Continue(last.cloned()));
+        }
+        cells.extend(folders.into_iter().map(|(name, count, mut books)| {
+            books.sort_by(|a, b| shelf::natural::compare(&a.path, &b.path));
+            books.truncate(6);
+            let path = full(&name);
+            let title = ctx.index.dir_title(&path, lang);
+            let dir = ctx.index.dirs.get(&path);
+            let about = dir.and_then(|d| d.description(lang)).map(str::to_string);
+            let album = dir.is_some_and(|d| d.kind == "album");
+            let missing = missing_in(&path);
+            Cell::Folder { name, title, path, count, books, about, missing, album }
+        }));
+        match ctx.index.dirs.get(&here).filter(|d| !d.episodes.is_empty()) {
+            Some(album) => {
+                // The catalogue's episodes, in its order, then anything else.
+                let missing: Vec<&Episode> = remote.iter().filter(|(a, _)| *a == here).map(|(_, e)| *e).collect();
+                if !missing.is_empty() {
+                    let bytes = missing.iter().map(|e| e.size()).sum();
+                    cells.push(Cell::Pack { album: here.clone(), missing: missing.len(), total: album.episodes.len(), bytes });
+                }
+                for episode in &album.episodes {
+                    let path = full(&episode.dir);
+                    match items.iter().position(|e| e.path == path) {
+                        Some(i) => cells.push(Cell::Item(items.remove(i))),
+                        None => cells.push(Cell::Remote { album: here.clone(), episode: episode.clone() }),
+                    }
+                }
+                cells.extend(items.into_iter().map(Cell::Item));
+            }
+            None => cells.extend(items.into_iter().map(Cell::Item)),
+        }
+        if self.home {
+            cells.push(Cell::Settings);
+        }
+        cells
+    }
+
+    /// The titles of the folders this one is in, and its own.
+    fn crumbs(&self, ctx: &Ctx) -> Vec<String> {
+        let lang = code();
+        (1..=self.path.len()).map(|n| ctx.index.dir_title(&self.path[..n].join("/"), lang)).collect()
+    }
+
+    fn open(ctx: &mut Ctx, id: String, listen: bool) -> Nav {
+        match open_entry(ctx, &id, listen) {
+            Some(screen) => Nav::Push(screen),
+            None => Nav::Stay,
+        }
     }
 
     /// Turns the row `by` cards, or nudges it at either end of a short row.
@@ -367,14 +524,40 @@ impl Browse {
             c.texture(&tex, x, y, CARD_W, CARD_H, cv::WHITE);
             Some((x, y, CARD_W, CARD_H, CARD_RADIUS))
         };
+        let icon = |ctx: &mut Ctx, icon, top, bottom| {
+            let tex = ctx.covers.tile(icon, CARD_W, top, bottom);
+            let (bx, by, w, h) = Self::stand(c, &tex, (CARD_W, CARD_W), x, y);
+            Some((bx, by, w, h, CARD_W * 0.16))
+        };
         match cell {
-            Cell::Folder { name, path, books, .. } => {
+            Cell::Continue(None) => icon(ctx, Icon::Recent, 0xffb25a, 0xe0663a),
+            Cell::Continue(Some(e)) => Self::card(ctx, c, &Cell::Item(e.clone()), x, y),
+            Cell::Settings => icon(ctx, Icon::Settings, 0x8a93a6, 0x454b5a),
+            Cell::Remote { album, episode } => {
+                let outline = Self::album_cover(ctx, c, album, &episode.title, x, y);
+                let (bx, by, bw, bh, r) = outline.unwrap_or((x, y, CARD_W, CARD_H, CARD_RADIUS));
+                let state = ctx.dl.wanted(album, &episode.dir);
+                if state.is_none() {
+                    c.fill(bx, by, bw, bh, r, alpha(cv::BLACK, 0.38));
+                }
+                widgets::download_badge(c, bx + 26.0, by + 26.0, 19.0, state, ctx.time, false);
+                outline
+            }
+            Cell::Pack { album, .. } => {
+                let title = ctx.index.dir_title(album, code());
+                let outline = Self::album_cover(ctx, c, album, &title, x, y);
+                let (bx, by, bw, bh, _) = outline.unwrap_or((x, y, CARD_W, CARD_H, CARD_RADIUS));
+                let state = ctx.dl.whole(album);
+                widgets::download_badge(c, bx + bw / 2.0, by + bh / 2.0, 40.0, state, ctx.time, true);
+                outline
+            }
+            Cell::Folder { title, path, books, missing, album, count, .. } => {
                 let tint = widgets::tint(path);
                 let own = ctx.index.folder_cover(path).map(|(dir, f)| (dir.to_string(), f.clone()));
                 let books: Vec<&Entry> = books.iter().collect();
                 let at = own.as_ref().map_or(path.as_str(), |(dir, _)| dir.as_str());
                 let look = ctx.covers.folder(at, own.as_ref().map(|(_, f)| f), &books, &root, &ctx.renderer);
-                match look {
+                let outline = match look {
                     Look::Picture(tex) => {
                         let (bx, by, w, h) = Self::stand(c, &tex, ctx.covers.size(&tex), x, y);
                         own.map(|_| (bx, by, w, h, BOOK_RADIUS))
@@ -382,10 +565,19 @@ impl Browse {
                     Look::Waiting => None,
                     Look::Plain => {
                         let outline = tile(ctx, tint);
-                        Self::words(ctx, c, name, x, y);
+                        Self::words(ctx, c, title, x, y);
                         outline
                     }
+                };
+                if *album && (*missing > 0 || ctx.dl.album(path).is_some()) {
+                    let (bx, by, _, _, _) = outline.unwrap_or((x, y, CARD_W, CARD_H, 0.0));
+                    let state = ctx.dl.album(path);
+                    // Partly downloaded albums show no cloud, only what is coming.
+                    if state.is_some() || *count == 0 {
+                        widgets::download_badge(c, bx + 26.0, by + 26.0, 19.0, state, ctx.time, false);
+                    }
                 }
+                outline
             }
             Cell::Item(e) => {
                 let tint = widgets::tint(&e.id);
@@ -444,7 +636,38 @@ impl Browse {
     fn label(ctx: &mut Ctx, c: &Canvas, cell: &Cell, a: f32) {
         // The name, kind, level and progress of the card in front, below it.
         let (name, about, done) = match cell {
-            Cell::Folder { name, count, .. } => (name.clone(), format!("{count} {}", t("books")), None),
+            Cell::Folder { title, count, about, missing, path, .. } => {
+                let total = count + missing;
+                let about = match (total, about) {
+                    (0, Some(about)) => about.clone(),
+                    _ if ctx.dl.album(path).is_some() => coming(ctx.dl.album(path).flatten()),
+                    _ if *missing == 0 => format!("{total} {}", t("books")),
+                    _ if *count == 0 => format!("{total} {} · {}", t("books"), t("not_downloaded")),
+                    _ => format!("{total} {} · {missing} {}", t("books"), t("n_not_downloaded")),
+                };
+                (title.clone(), about, None)
+            }
+            Cell::Remote { album, episode } => {
+                let about = match ctx.dl.wanted(album, &episode.dir) {
+                    Some(state) => coming(state),
+                    None => format!("{} · {}", t("not_downloaded"), size(episode.size())),
+                };
+                (split_date(&episode.title).1.to_string(), about, None)
+            }
+            Cell::Pack { album, missing, total, bytes } => {
+                let about = match ctx.dl.whole(album) {
+                    Some(state) => coming(state),
+                    None if missing == total => format!("{total} {} · {}", t("parts"), size(*bytes)),
+                    None => format!("{missing} / {total} {} · {}", t("parts"), size(*bytes)),
+                };
+                (t("download_all").to_string(), about, None)
+            }
+            Cell::Continue(None) => (t("recent_sub").to_string(), t("start_reading").to_string(), None),
+            Cell::Continue(Some(e)) => {
+                let done = ctx.progress.get(&e.id).map(|r| if r.finished { 1.0 } else { r.pct as f32 }).filter(|&p| p > 0.0);
+                (t("recent_sub").to_string(), split_date(&e.title).1.to_string(), done)
+            }
+            Cell::Settings => (t("settings").to_string(), t("settings_sub").to_string(), None),
             Cell::Item(e) => {
                 let (_, rest) = split_date(&e.title);
                 let mut parts = vec![kind_label(e).to_string()];
@@ -530,14 +753,29 @@ impl Screen for Browse {
             return self.type_keys(ctx);
         }
         let i = &ctx.input;
-        if i.pressed(Button::B) {
+        if i.pressed(Button::B) && !self.home {
             return Nav::Pop;
         }
         if i.pressed(Button::X) {
             self.keys = Some(Keys { query: String::new(), row: 0, col: 0, found: 0, hits: Vec::new() });
             return Nav::Stay;
         }
-        let by = if i.pressed(Button::Right) {
+        if let Some(list) = &mut self.list {
+            let n = self.cells.len();
+            list.focus = self.focus as usize;
+            list.keys(ctx, n);
+            if i.pressed(Button::R) {
+                list.focus = (list.focus + LIST_ROWS).min(n.saturating_sub(1));
+            }
+            if i.pressed(Button::L) {
+                list.focus = list.focus.saturating_sub(LIST_ROWS);
+            }
+            list.step(dt, n);
+            self.focus = list.focus as i64;
+        }
+        let by = if self.list.is_some() {
+            0
+        } else if i.pressed(Button::Right) {
             1
         } else if i.pressed(Button::Left) {
             -1
@@ -560,23 +798,30 @@ impl Screen for Browse {
                 path.push(name.clone());
                 Nav::Push(Box::new(Browse::new(ctx, path)))
             }
-            Cell::Item(e) => {
-                let id = e.id.clone();
-                match open_entry(ctx, &id, listen) {
-                    Some(screen) => Nav::Push(screen),
-                    None => Nav::Stay,
-                }
+            Cell::Item(e) => Self::open(ctx, e.id.clone(), listen),
+            Cell::Continue(Some(e)) if !listen => Self::open(ctx, e.id.clone(), false),
+            Cell::Continue(_) => Nav::Push(Box::new(Recent::new(ctx))),
+            Cell::Settings if !listen => Nav::Push(Box::new(Options::new(ctx))),
+            Cell::Remote { album, episode } if !listen => {
+                let (album, dir) = (album.clone(), episode.dir.clone());
+                Self::fetch(ctx, |root| Task::Episode { root, album, dir })
+            }
+            Cell::Pack { album, .. } if !listen => {
+                let album = album.clone();
+                Self::fetch(ctx, |root| Task::Album { root, album })
             }
             _ => Nav::Stay,
         }
     }
 
     fn draw(&mut self, ctx: &mut Ctx, c: &Canvas) {
+        let crumbs = self.crumbs(ctx);
         let (main, rest) = match &self.query {
             Some(q) => (t("search").to_string(), format!("“{q}”")),
+            None if self.home => (t("app").to_string(), String::new()),
             None => (
-                self.path.first().cloned().unwrap_or_else(|| t("shelf").to_string()),
-                if self.path.len() > 1 { format!("/ {}", self.path[1..].join(" / ")) } else { String::new() },
+                crumbs.first().cloned().unwrap_or_else(|| t("shelf").to_string()),
+                if crumbs.len() > 1 { format!("/ {}", crumbs[1..].join(" / ")) } else { String::new() },
             ),
         };
         let n = self.cells.len();
@@ -606,7 +851,10 @@ impl Screen for Browse {
         } else {
             let appear = ease_out_back(self.age / 0.4);
             let fade = ease_out_cubic(self.age / 0.25);
-            for (k, &(_, d)) in self.shown.iter().enumerate() {
+            if self.list.is_some() {
+                self.draw_list(ctx, c, fade);
+            }
+            for (k, &(_, d)) in self.shown.iter().enumerate().filter(|_| self.list.is_none()) {
                 let Some(face) = self.faces.get(k) else { continue };
                 let (dx, scale, turn, a) = place(d);
                 let near = (1.0 - d.abs()).max(0.0);
@@ -623,22 +871,37 @@ impl Screen for Browse {
             }
             let cells = std::mem::take(&mut self.cells);
             let front = &cells[self.front_of(cells.len())];
-            Self::label(ctx, c, front, ease_out_cubic(self.since / 0.22) * fade);
+            if self.list.is_none() {
+                Self::label(ctx, c, front, ease_out_cubic(self.since / 0.22) * fade);
+            }
             let open = match front {
-                Cell::Folder { .. } => t("open"),
+                Cell::Folder { .. } | Cell::Settings => t("open"),
+                Cell::Remote { .. } => t("download"),
+                Cell::Pack { .. } => t("download_all"),
+                Cell::Continue(Some(_)) => t("continue"),
+                Cell::Continue(None) => t("recent"),
+                Cell::Item(e) if e.transcript => t("read_along"),
                 Cell::Item(e) if e.kind == Kind::Video => t("watch"),
                 Cell::Item(e) if e.kind == Kind::Album => t("listen"),
                 Cell::Item(_) => t("read"),
             };
             let mut hints = vec![("A", open)];
-            if matches!(front, Cell::Item(e) if e.kind != Kind::Album) {
-                hints.push(("Y", t("listen")));
+            match front {
+                Cell::Item(e) if e.kind != Kind::Video && (e.kind != Kind::Album || e.transcript) => {
+                    hints.push(("Y", t("listen")))
+                }
+                Cell::Continue(Some(_)) => hints.push(("Y", t("recent"))),
+                _ => {}
             }
             hints.push(("X", t("search")));
-            if n > JUMP as usize {
+            if self.list.is_some() && n > LIST_ROWS {
+                hints.push(("L R", t("page_turn")));
+            } else if self.list.is_none() && n > JUMP as usize {
                 hints.push(("L R", t("jump")));
             }
-            hints.push(("B", t("back")));
+            if !self.home {
+                hints.push(("B", t("back")));
+            }
             self.cells = cells;
             if self.keys.is_none() {
                 widgets::hints(ctx, c, &hints);
@@ -650,12 +913,20 @@ impl Screen for Browse {
     }
 
     fn resume(&mut self, ctx: &mut Ctx) {
+        if self.home {
+            // The book last read may have changed.
+            self.generation = None;
+        }
         self.refresh(ctx);
     }
 
     /// Paints the cards near the front, each into its own picture, so each
     /// can turn as one piece.
     fn prepare(&mut self, ctx: &mut Ctx, scale: f32) {
+        if self.list.is_some() {
+            self.shown.clear();
+            return;
+        }
         self.shown = self.visible();
         let (w, h) = (((CARD_W + 2.0 * PAD) * scale).round() as u32, ((CARD_H + 2.0 * PAD) * scale).round() as u32);
         let tc = Canvas::for_target(scale);
@@ -682,5 +953,161 @@ impl Screen for Browse {
             self.outlines.push(outline);
         }
         self.cells = cells;
+    }
+}
+
+impl Browse {
+    /// The cover of the album at `album`, for one of its episodes not
+    /// downloaded yet, else `title` on a plain card.
+    fn album_cover(ctx: &mut Ctx, c: &Canvas, album: &str, title: &str, x: f32, y: f32) -> Outline {
+        let root = ctx.root().unwrap_or_default();
+        let own = ctx.index.folder_cover(album).map(|(dir, f)| (dir.to_string(), f.clone()));
+        let at = own.as_ref().map_or(album, |(dir, _)| dir.as_str());
+        match ctx.covers.folder(at, own.as_ref().map(|(_, f)| f), &[], &root, &ctx.renderer) {
+            Look::Picture(tex) => {
+                let (bx, by, w, h) = Self::stand(c, &tex, ctx.covers.size(&tex), x, y);
+                Some((bx, by, w, h, BOOK_RADIUS))
+            }
+            Look::Waiting => None,
+            Look::Plain => {
+                let tex = ctx.covers.plain(widgets::tint(album));
+                c.texture(&tex, x, y, CARD_W, CARD_H, cv::WHITE);
+                Self::words(ctx, c, title, x, y);
+                Some((x, y, CARD_W, CARD_H, CARD_RADIUS))
+            }
+        }
+    }
+
+    /// Queues a download in the library folder, which goes on in the
+    /// background while the shelf is browsed.
+    fn fetch(ctx: &mut Ctx, task: impl FnOnce(std::path::PathBuf) -> Task) -> Nav {
+        match ctx.root().filter(|r| r.is_dir()) {
+            Some(root) => {
+                ctx.downloads.push(task(root));
+                ctx.toast(t("download_started"));
+            }
+            None => ctx.toast(t("card_missing")),
+        }
+        Nav::Stay
+    }
+
+    /// The folder's cover on the left, with its title and how much is in
+    /// it, and its items as a list on the right.
+    fn draw_list(&self, ctx: &mut Ctx, c: &Canvas, fade: f32) {
+        let Some(list) = &self.list else { return };
+        let here = self.path.join("/");
+        let title = ctx.index.dir_title(&here, code());
+        let (cx, cy) = LIST_COVER;
+        Self::album_cover(ctx, c, &here, &title, cx, cy);
+        let episodes = self.cells.iter().filter(|c| !matches!(c, Cell::Pack { .. })).count();
+        let missing = self.cells.iter().filter(|c| matches!(c, Cell::Remote { .. })).count();
+        let about = match missing {
+            0 => format!("{episodes} {}", t("parts")),
+            m => format!("{}/{episodes} {}", episodes - m, t("parts_downloaded")),
+        };
+        ctx.text.need(&title);
+        ctx.text.need(&about);
+        let mid = cx + CARD_W / 2.0;
+        let mut lines = ctx.text.wrap(Face::Bold, &title, 21.0, CARD_W + 16.0);
+        if lines.len() > 2 {
+            let rest = lines[1..].join(" ");
+            lines.truncate(1);
+            lines.push(rest);
+        }
+        let mut ly = cy + CARD_H + 21.0;
+        for line in &lines {
+            let line = ctx.text.fit(Face::Bold, line, 21.0, CARD_W + 16.0);
+            c.text_center(&ctx.text, Face::Bold, &line, mid, ly, 21.0, alpha(cv::TEXT, fade));
+            ly += 23.0;
+        }
+        let about = ctx.text.fit(Face::Body, &about, 18.0, CARD_W + 16.0);
+        c.text_center(&ctx.text, Face::Body, &about, mid, ly + 2.0, 18.0, alpha(cv::SUB, fade));
+
+        let n = self.cells.len();
+        let (x, w, h) = (LIST_X, cv::W - 16.0 - LIST_X, LIST_ROW - 8.0);
+        c.clip(0.0, LIST_TOP - 6.0, cv::W, 426.0 - LIST_TOP);
+        let hy = list.bar_y(LIST_TOP, LIST_ROW);
+        c.fill(x, hy, w, h, 16.0, alpha(cv::SURFACE_HI, 0.92 * fade));
+        widgets::focus_ring(ctx, c, x, hy, w, h, 16.0, fade);
+        let start = list.visible(n).start;
+        for k in list.visible(n) {
+            let shown = ease_out_cubic((self.age - 0.04 * (k - start) as f32) / 0.35) * fade;
+            let y = list.y(k, LIST_TOP, LIST_ROW);
+            let dx = (1.0 - shown) * 40.0;
+            if k != list.focus {
+                c.fill(x + dx, y, w, h, 16.0, alpha(cv::SURFACE, 0.55 * shown));
+            }
+            let (name, about, color, dim) = Self::row(ctx, &self.cells[k]);
+            ctx.text.need(&name);
+            ctx.text.need(&about);
+            let room = w - 18.0 - 56.0;
+            let a = shown * if dim { 0.62 } else { 1.0 };
+            let name = ctx.text.fit(Face::Bold, &name, 22.0, room);
+            c.text_mid(&ctx.text, Face::Bold, &name, x + 18.0 + dx, y + 19.0, 22.0, alpha(cv::TEXT, a));
+            let about = ctx.text.fit(Face::Body, &about, 17.0, room);
+            c.text_mid(&ctx.text, Face::Body, &about, x + 18.0 + dx, y + 41.0, 17.0, alpha(color, shown));
+            let (bx, by) = (x + w - 30.0 + dx, y + h / 2.0);
+            match &self.cells[k] {
+                Cell::Remote { album, episode } => {
+                    widgets::download_badge(c, bx, by, 17.0, ctx.dl.wanted(album, &episode.dir), ctx.time, false)
+                }
+                Cell::Pack { album, .. } => widgets::download_badge(c, bx, by, 18.0, ctx.dl.whole(album), ctx.time, true),
+                Cell::Item(e) if ctx.progress.get(&e.id).is_some_and(|r| r.finished) => widgets::check_badge(c, bx, by, 15.0),
+                Cell::Item(e) => widgets::kind_icon(c, e.kind, bx, by, 26.0, alpha(cv::FAINT, shown)),
+                _ => {}
+            }
+        }
+        c.unclip();
+    }
+
+    /// A list row's name, the line under it and its colour, and whether
+    /// it is dimmed for not being downloaded.
+    fn row(ctx: &Ctx, cell: &Cell) -> (String, String, raylib_sys::Color, bool) {
+        match cell {
+            Cell::Item(e) => {
+                let name = split_date(&e.title).1.to_string();
+                match ctx.progress.get(&e.id) {
+                    Some(r) if r.finished => (name, t("finished").to_string(), cv::SUCCESS, false),
+                    Some(r) if r.pct > 0.0 => (name, format!("{}%", (r.pct * 100.0).round()), cv::ACCENT_HI, false),
+                    _ => (name, kind_label(e).to_string(), cv::SUB, false),
+                }
+            }
+            Cell::Remote { album, episode } => {
+                let name = split_date(&episode.title).1.to_string();
+                match ctx.dl.wanted(album, &episode.dir) {
+                    Some(state) => (name, coming(state), cv::ACCENT_HI, true),
+                    None => (name, format!("{} · {}", t("not_downloaded"), size(episode.size())), cv::FAINT, true),
+                }
+            }
+            Cell::Pack { album, missing, total, bytes } => {
+                let about = match ctx.dl.whole(album) {
+                    Some(state) => coming(state),
+                    None if missing == total => format!("{total} {} · {}", t("parts"), size(*bytes)),
+                    None => format!("{missing} / {total} {} · {}", t("parts"), size(*bytes)),
+                };
+                (t("download_all").to_string(), about, cv::ACCENT_HI, false)
+            }
+            _ => (String::new(), String::new(), cv::SUB, false),
+        }
+    }
+}
+
+/// Whether a cell has no cover of its own, and so shows its folder's.
+fn shares_cover(cell: &Cell) -> bool {
+    match cell {
+        Cell::Item(e) => e.cover.is_none() && (e.transcript || (e.pdf.is_none() && e.pages.is_empty())),
+        Cell::Remote { episode, .. } => {
+            !episode.files.iter().any(|f| f.name.rsplit_once('.').is_some_and(|(s, _)| s.eq_ignore_ascii_case("cover")))
+        }
+        Cell::Pack { .. } => true,
+        _ => false,
+    }
+}
+
+/// How far a download is, in words: waiting, or a percentage.
+fn coming(state: Option<f32>) -> String {
+    match state {
+        Some(f) => format!("{} {}%", t("downloading"), (f * 100.0).floor() as u32),
+        None => t("waiting").to_string(),
     }
 }

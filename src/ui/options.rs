@@ -1,6 +1,6 @@
 //! The settings: the library folder, updating or rebuilding the library,
-//! when listening turns the screen off, the bedtime timer and the time
-//! spent this day and week.
+//! updating the online catalogue, when listening turns the screen off, the
+//! bedtime timer and the time spent this day and week.
 
 use super::app::{Ctx, Nav, Screen};
 use super::canvas::{self as cv, alpha, Canvas};
@@ -15,8 +15,10 @@ use shelf::settings::{next_choice, Folder, BEDTIME_CHOICES, LOCK_CHOICES};
 
 const TOP: f32 = 76.0;
 const ROW: f32 = 58.0;
+/// Rows below this are under the hints.
+const BOTTOM: f32 = 428.0;
 /// The rows that can be chosen; the last one only shows the time spent.
-const CHOOSABLE: usize = 5;
+const CHOOSABLE: usize = 6;
 
 pub struct Options {
     list: List,
@@ -70,6 +72,7 @@ impl Options {
             ("library_folder", folder),
             ("quick_scan", String::new()),
             ("full_scan", String::new()),
+            ("update_catalog", if ctx.dl.syncing() { t("syncing").to_string() } else { String::new() }),
             ("lock_after", format!("{} {}", ctx.settings.lock_after, t("seconds"))),
             ("bedtime", bedtime),
             ("study_time", study),
@@ -103,6 +106,7 @@ impl Screen for Options {
                     ctx.toast(t("card_missing"));
                 }
             }
+            "update_catalog" if activate => ctx.sync_catalog(),
             "lock_after" if step != 0 => {
                 ctx.settings.lock_after = next_choice(&LOCK_CHOICES, ctx.settings.lock_after, step);
                 ctx.save_settings();
@@ -124,9 +128,13 @@ impl Screen for Options {
         let hy = self.list.bar_y(TOP, ROW);
         c.fill(x, hy, w, h, 16.0, alpha(cv::SURFACE_HI, 0.92));
         widgets::focus_ring(ctx, c, x, hy, w, h, 16.0, 1.0);
-        for (k, (key, value)) in rows.iter().enumerate() {
+        for k in self.list.visible(rows.len()) {
+            let (key, value) = &rows[k];
             let shown = ease_out_cubic((self.age - 0.04 * k as f32) / 0.35);
-            let y = TOP + ROW * k as f32;
+            let y = self.list.y(k, TOP, ROW);
+            if y < TOP - 1.0 || y + h > BOTTOM {
+                continue;
+            }
             let dx = (1.0 - shown) * 40.0;
             let cy = y + h / 2.0;
             let focused = k == self.list.focus;

@@ -5,7 +5,6 @@ pub mod browse;
 pub mod canvas;
 pub mod covers;
 pub mod gfx;
-pub mod home;
 pub mod input;
 pub mod lock;
 pub mod options;

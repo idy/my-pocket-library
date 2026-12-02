@@ -19,6 +19,13 @@
 //! so does one with only an article when `.material.json` names a `kind`
 //! other than `picture-book` or `textbook`: transcripts of talks and long
 //! stories are printed from their PDF, not read from the screen.
+//!
+//! A folder above items may describe itself in `.pocket-dir.json`: its
+//! `title` and `description` in each language (`{"zh": …, "en": …}`), its
+//! `order` among its siblings and its `kind`, where `album` marks what one
+//! download installs. An album synced from the online catalogue also lists
+//! its `episodes`, each a folder of files, and its `pack`, the archive that
+//! installs them all at once; the episodes not there yet can be downloaded.
 
 use crate::natural;
 use serde::{Deserialize, Serialize};
@@ -240,6 +247,7 @@ fn text_file(names: &[String], want: &str) -> Option<String> {
 /// `difficulty.level`. Anything that does not read is left out.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Material {
+    pub title: Option<String>,
     pub kind: Option<String>,
     pub tags: Vec<String>,
     pub level: Option<String>,
@@ -250,10 +258,95 @@ pub fn material(text: &str) -> Material {
     let string = |v: Option<&serde_json::Value>| v.and_then(|v| v.as_str()).map(str::to_string);
     let tags = value.get("tags").and_then(|t| t.as_array()).map(|a| a.iter().filter_map(|t| t.as_str()).map(str::to_string).collect());
     Material {
+        title: string(value.get("title")).filter(|t| !t.trim().is_empty()),
         kind: string(value.get("kind")),
         tags: tags.unwrap_or_default(),
         level: string(value.get("difficulty").and_then(|d| d.get("level"))),
     }
+}
+
+/// A folder's `.pocket-dir.json`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Dir {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<i64>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub title: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub description: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
+    /// For an online album: its episodes, its pack, and its edition, which
+    /// changes whenever an episode does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub episodes: Vec<Episode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack: Option<Pack>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edition: Option<String>,
+}
+
+/// One episode of an online album: its folder's name, title and files.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Episode {
+    pub dir: String,
+    #[serde(default)]
+    pub title: String,
+    pub files: Vec<RemoteFile>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RemoteFile {
+    pub name: String,
+    pub url: String,
+    pub sha256: String,
+    pub size: u64,
+}
+
+/// An album's episodes in one `tar.gz`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Pack {
+    pub url: String,
+    pub sha256: String,
+    pub size: u64,
+    /// What its episodes take once unpacked.
+    #[serde(default)]
+    pub installed_size: u64,
+}
+
+impl Episode {
+    pub fn size(&self) -> u64 {
+        self.files.iter().fold(0u64, |total, file| total.saturating_add(file.size))
+    }
+}
+
+impl Dir {
+    /// The folder's title in `lang` (`zh`, `en`), else English, else any.
+    pub fn title(&self, lang: &str) -> Option<&str> {
+        pick(&self.title, lang)
+    }
+
+    pub fn description(&self, lang: &str) -> Option<&str> {
+        pick(&self.description, lang)
+    }
+}
+
+fn pick<'a>(texts: &'a BTreeMap<String, String>, lang: &str) -> Option<&'a str> {
+    texts
+        .get(lang)
+        .or_else(|| texts.get("en"))
+        .or_else(|| texts.values().next())
+        .map(|t| t.trim())
+        .filter(|t| !t.is_empty())
+}
+
+/// What a `.pocket-dir.json` says, or nothing when it does not read.
+pub fn dir_info(text: &str) -> Option<Dir> {
+    serde_json::from_str(text).ok()
 }
 
 /// What the files of one folder make, or nothing for a folder without media.
@@ -327,20 +420,30 @@ pub fn page_warnings(found: &Found, pages: u32) -> Vec<String> {
 /// Every item under `root`, in the tree's natural order. Hidden folders are
 /// skipped; an item's own subfolders are not searched.
 pub fn walk(root: &Path) -> Vec<Found> {
-    walk_all(root).0
+    walk_all(root).items
 }
 
-/// Every item under `root`, and the covers of the folders above items:
-/// `cover.jpg` or `cover.png` in a folder that is not itself an item, by the
-/// folder's path relative to the root.
-pub fn walk_all(root: &Path) -> (Vec<Found>, BTreeMap<String, String>) {
-    let mut out = Vec::new();
-    let mut covers = BTreeMap::new();
-    walk_into(root, "", &mut out, &mut covers, 0);
-    (out, covers)
+/// What a walk of the library finds.
+#[derive(Debug, Default)]
+pub struct Tree {
+    pub items: Vec<Found>,
+    /// The covers of the folders above items, `cover.jpg` or `cover.png`,
+    /// by the folder's path relative to the root.
+    pub covers: BTreeMap<String, String>,
+    /// The `.pocket-dir.json` of folders that are not items, by path, even
+    /// when nothing is inside them yet.
+    pub dirs: BTreeMap<String, Dir>,
 }
 
-fn walk_into(dir: &Path, rel: &str, out: &mut Vec<Found>, covers: &mut BTreeMap<String, String>, depth: usize) {
+/// Every item under `root`, and what the folders above them say of
+/// themselves.
+pub fn walk_all(root: &Path) -> Tree {
+    let mut tree = Tree::default();
+    walk_into(root, "", &mut tree, 0);
+    tree
+}
+
+fn walk_into(dir: &Path, rel: &str, tree: &mut Tree, depth: usize) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut files = Vec::new();
     let mut folders = Vec::new();
@@ -362,16 +465,24 @@ fn walk_into(dir: &Path, rel: &str, out: &mut Vec<Found>, covers: &mut BTreeMap<
         if let Some(mut found) = read_item(rel, &files, book_json.as_deref()) {
             if files.iter().any(|n| n == ".material.json") {
                 let m = std::fs::read_to_string(dir.join(".material.json")).map(|t| material(&t)).unwrap_or_default();
+                if found.meta.title.is_none() {
+                    found.meta.title = m.title;
+                }
                 found.material_kind = m.kind;
                 found.tags = m.tags;
                 found.difficulty = m.level;
             }
-            out.push(found);
+            tree.items.push(found);
             return;
         }
         natural::sort(&mut files);
         if let Some(cover) = files.iter().find(|n| file_type(n) == Some(FileType::Image) && is_cover(n)) {
-            covers.insert(rel.to_string(), cover.clone());
+            tree.covers.insert(rel.to_string(), cover.clone());
+        }
+        if files.iter().any(|n| n == ".pocket-dir.json") {
+            if let Some(info) = std::fs::read_to_string(dir.join(".pocket-dir.json")).ok().and_then(|t| dir_info(&t)) {
+                tree.dirs.insert(rel.to_string(), info);
+            }
         }
     }
     if depth >= 12 {
@@ -380,7 +491,7 @@ fn walk_into(dir: &Path, rel: &str, out: &mut Vec<Found>, covers: &mut BTreeMap<
     natural::sort(&mut folders);
     for name in folders {
         let child = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-        walk_into(&dir.join(&name), &child, out, covers, depth + 1);
+        walk_into(&dir.join(&name), &child, tree, depth + 1);
     }
 }
 
@@ -513,14 +624,25 @@ mod tests {
         std::fs::write(root.join("绘本/cover.JPG"), b"x").unwrap();
         std::fs::write(root.join("绘本/RAZ/Level A/Big and Small/cover.jpg"), b"x").unwrap();
         std::fs::write(root.join("cover.png"), b"x").unwrap();
+        std::fs::create_dir_all(root.join("en/raz/level-b")).unwrap();
+        std::fs::write(
+            root.join("en/raz/.pocket-dir.json"),
+            r#"{"version":1,"id":"en/raz","kind":"section","order":2,"title":{"zh":"分级阅读","en":"Leveled"}}"#,
+        )
+        .unwrap();
+        std::fs::write(root.join("en/raz/level-b/.pocket-dir.json"), r#"{"kind":"album"}"#).unwrap();
         let items = walk(&root);
         let dirs: Vec<&str> = items.iter().map(|f| f.dir.as_str()).collect();
         assert_eq!(
             dirs,
             ["儿歌/Super Simple", "绘本/RAZ/Level A/Big and Small", "绘本/RAZ/Level B/Cats", "视频/Peppa"]
         );
-        let (_, covers) = walk_all(&root);
-        assert_eq!(covers.into_iter().collect::<Vec<_>>(), [("绘本".to_string(), "cover.JPG".to_string())]);
+        let tree = walk_all(&root);
+        assert_eq!(tree.covers.into_iter().collect::<Vec<_>>(), [("绘本".to_string(), "cover.JPG".to_string())]);
+        assert_eq!(tree.dirs.keys().collect::<Vec<_>>(), ["en/raz", "en/raz/level-b"], "empty albums are kept");
+        let raz = &tree.dirs["en/raz"];
+        assert_eq!((raz.title("zh"), raz.title("fr"), raz.order), (Some("分级阅读"), Some("Leveled"), Some(2)));
+        assert_eq!(tree.dirs["en/raz/level-b"].kind, "album");
         std::fs::remove_dir_all(root).unwrap();
     }
 }

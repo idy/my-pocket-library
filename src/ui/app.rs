@@ -5,12 +5,13 @@ use super::covers::Covers;
 use super::gfx::Target;
 use super::input::{Button, Controls};
 use super::text::Text;
-use super::{home, playback, reader, transcript, video, widgets};
+use super::{browse, playback, reader, transcript, video, widgets};
 use raylib_sys as ffi;
 use shelf::anim::{ease_out_cubic, lerp};
-use shelf::i18n::t;
+use shelf::i18n::{size, t};
 use shelf::index::{Index, Scan, ScanError};
 use shelf::library::Kind;
+use shelf::online::{self, Downloads, Failure, Status, Task};
 use shelf::pdf::{Renderer, Reply};
 use shelf::power::{Hold, Power, PowerEvent};
 use shelf::progress::{Event, Progress};
@@ -66,8 +67,13 @@ pub struct Ctx {
     pub power_events: Vec<PowerEvent>,
     scan: Option<mpsc::Receiver<Result<Index, ScanError>>>,
     pub scan_mode: Option<Scan>,
+    /// A scan asked for while another ran, to start when it ends.
+    rescan: bool,
     /// Counts library updates, so screens know to look again.
     pub index_generation: u64,
+    pub downloads: Downloads,
+    /// What the downloads were doing at the start of this frame.
+    pub dl: Status,
     toast: Option<(String, f64)>,
     volume_until: f64,
     tf2_checked: f64,
@@ -114,7 +120,10 @@ impl Ctx {
             power_events: Vec::new(),
             scan: None,
             scan_mode: None,
+            rescan: false,
             index_generation: 0,
+            downloads: Downloads::start(),
+            dl: Status::default(),
             toast: None,
             volume_until: 0.0,
             tf2_checked: 0.0,
@@ -123,6 +132,7 @@ impl Ctx {
             ctx.player_volume = ctx.volume.level() as f64;
         }
         ctx.start_scan(Scan::Quick);
+        ctx.sync_first_time();
         ctx
     }
 
@@ -138,6 +148,7 @@ impl Ctx {
 
     pub fn start_scan(&mut self, mode: Scan) {
         if self.scan.is_some() {
+            self.rescan = true;
             return;
         }
         let Some(root) = self.root() else { return };
@@ -167,6 +178,49 @@ impl Ctx {
             }
             self.index = index;
             self.index_generation += 1;
+        }
+        if std::mem::take(&mut self.rescan) {
+            self.start_scan(Scan::Quick);
+        }
+    }
+
+    /// Syncs the online catalogue into the library folder.
+    pub fn sync_catalog(&mut self) {
+        let Some(root) = self.root().filter(|r| r.is_dir()) else {
+            self.toast(t("card_missing"));
+            return;
+        };
+        let url = online::catalog_url(self.settings.catalog.as_deref());
+        self.downloads.push(Task::Sync { url, root });
+    }
+
+    /// Syncs once on a library folder that never was.
+    fn sync_first_time(&mut self) {
+        if self.root().is_some_and(|r| r.is_dir() && online::never_synced(&r)) {
+            self.sync_catalog();
+        }
+    }
+
+    /// Notices what the downloads finished since the last frame.
+    fn poll_downloads(&mut self) {
+        let status = self.downloads.status();
+        let changed = status.finished != self.dl.finished || status.settled != self.dl.settled;
+        let synced = self.dl.syncing() && !status.syncing();
+        for failure in &status.failures {
+            let text = match failure {
+                Failure::Network(_) => t("net_failed").to_string(),
+                Failure::NoSpace(short) => format!("{} {}", t("no_space"), size(*short)),
+                Failure::Broken(_) => t("bad_file").to_string(),
+            };
+            eprintln!("shelf: download: {failure:?}");
+            self.toast(text);
+        }
+        if synced && status.failures.is_empty() {
+            self.toast(t("synced"));
+        }
+        self.dl = status;
+        if changed {
+            self.start_scan(Scan::Quick);
         }
     }
 
@@ -287,9 +341,28 @@ fn all_texts() -> String {
         "settings_sub",
         "books",
         "kinds",
+        "start_reading",
+        "read_along",
+        "update_catalog",
+        "syncing",
+        "synced",
+        "download",
+        "download_all",
+        "not_downloaded",
+        "n_not_downloaded",
+        "waiting",
+        "downloading",
+        "download_started",
+        "downloaded",
+        "no_space",
+        "net_failed",
+        "bad_file",
+        "parts",
+        "parts_downloaded",
+        "page_turn",
     ];
     let mut s: String = keys.iter().map(|k| t(k)).collect();
-    s.push_str("0123456789:/%×·…小时分钟秒第页段个");
+    s.push_str("0123456789:/%×·…小时分钟秒第页段个MGB.");
     s
 }
 
@@ -347,7 +420,7 @@ impl App {
     pub fn new() -> App {
         let scale = Canvas::now().scale();
         let ctx = Ctx::new(scale);
-        App { ctx, stack: vec![Box::new(home::Home::new())], moving: None, front: None }
+        App { ctx, stack: vec![Box::new(browse::Browse::home())], moving: None, front: None }
     }
 
     /// A target the size of the screen, made again when the window changed.
@@ -375,12 +448,14 @@ impl App {
         ctx.time = unsafe { ffi::GetTime() };
         ctx.input.poll(ctx.dt, ctx.time);
         ctx.poll_scan();
+        ctx.poll_downloads();
         if ctx.time - ctx.tf2_checked > 5.0 {
             ctx.tf2_checked = ctx.time;
             let was_online = ctx.online();
             ctx.tf2 = shelf::places::detect_tf2();
             if ctx.online() && !was_online {
                 ctx.start_scan(Scan::Quick);
+                ctx.sync_first_time();
             }
         }
         ctx.replies = ctx.renderer.replies();

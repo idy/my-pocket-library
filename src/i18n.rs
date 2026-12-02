@@ -29,6 +29,14 @@ pub fn lang() -> Lang {
     *LANG.get_or_init(|| lang_from(std::env::var("GIZLET_LANG").ok().as_deref()))
 }
 
+/// The current language as the code library folders use: `zh` or `en`.
+pub fn code() -> &'static str {
+    match lang() {
+        Lang::En => "en",
+        Lang::Zh => "zh",
+    }
+}
+
 /// The text for `key` in the current language; the key itself when unknown.
 pub fn t(key: &'static str) -> &'static str {
     text(lang(), key)
@@ -62,6 +70,7 @@ pub fn text(lang: Lang, key: &'static str) -> &'static str {
         "continue" => ("Continue", "继续"),
         "read" => ("Read", "看读"),
         "listen" => ("Listen", "纯听"),
+        "read_along" => ("Read along", "听读"),
         "watch" => ("Watch", "观看"),
         "play" => ("Play", "播放"),
         "pause" => ("Pause", "暂停"),
@@ -78,6 +87,7 @@ pub fn text(lang: Lang, key: &'static str) -> &'static str {
         "delete" => ("Delete", "删除"),
         "space" => ("Space", "空格"),
         "jump" => ("10 at a time", "跳 10 个"),
+        "page_turn" => ("Page", "翻页"),
         "k_picture" => ("Picture book", "绘本"),
         "k_story" => ("Story", "故事"),
         "k_podcast" => ("Podcast", "播客"),
@@ -130,12 +140,40 @@ pub fn text(lang: Lang, key: &'static str) -> &'static str {
         "books" => ("items", "本"),
         "recent_sub" => ("Continue", "继续读"),
         "recent_none" => ("Nothing read yet", "还没有阅读记录"),
+        "start_reading" => ("Pick something to read", "挑一本开始读吧"),
+        "update_catalog" => ("Update catalogue", "更新目录"),
+        "syncing" => ("Updating the catalogue…", "正在更新目录…"),
+        "synced" => ("Catalogue updated", "目录已更新"),
+        "download" => ("Download", "下载"),
+        "download_all" => ("Download all", "全部下载"),
+        "not_downloaded" => ("Not downloaded", "未下载"),
+        "n_not_downloaded" => ("not downloaded", "本未下载"),
+        "waiting" => ("Waiting to download", "等待下载"),
+        "downloading" => ("Downloading", "正在下载"),
+        "download_started" => ("Downloading in the background", "已开始下载，可以接着逛"),
+        "downloaded" => ("Downloaded", "下载完成"),
+        "no_space" => ("Not enough space, short by", "空间不够，还差"),
+        "net_failed" => ("Cannot reach the library server", "连不上图书馆服务器"),
+        "bad_file" => ("A download did not check out", "下载的文件校验没通过"),
+        "parts" => ("episodes", "集"),
+        "parts_downloaded" => ("downloaded", "集已下载"),
         "settings_sub" => ("Library, screen off, bedtime", "书库、熄屏、睡前定时"),
         _ => (key, key),
     };
     match lang {
         Lang::En => en,
         Lang::Zh => zh,
+    }
+}
+
+/// A size in bytes, as `85 MB` or `1.2 GB`.
+pub fn size(bytes: u64) -> String {
+    const MB: f64 = 1_000_000.0;
+    let mb = bytes as f64 / MB;
+    if mb >= 1000.0 {
+        format!("{:.1} GB", mb / 1000.0)
+    } else {
+        format!("{} MB", mb.ceil().max(1.0) as u64)
     }
 }
 

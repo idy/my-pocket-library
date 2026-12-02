@@ -1,5 +1,6 @@
 //! The profile's settings, in `settings.ini` in the save folder: the library
-//! folder, how soon listening locks the screen and the bedtime timer.
+//! folder, how soon listening locks the screen, the bedtime timer and,
+//! when not the official one, the online catalogue's address.
 
 use std::path::{Path, PathBuf};
 
@@ -17,11 +18,13 @@ pub struct Settings {
     pub lock_after: u32,
     /// Minutes of listening before it fades out and the handheld sleeps; 0 is off.
     pub bedtime: u32,
+    /// The online catalogue, when not the official one.
+    pub catalog: Option<String>,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { folder: Folder::Tf2, lock_after: 5, bedtime: 0 }
+        Settings { folder: Folder::Tf2, lock_after: 5, bedtime: 0, catalog: None }
     }
 }
 
@@ -39,6 +42,7 @@ impl Settings {
                 "folder" if Path::new(value).is_absolute() => s.folder = Folder::Path(value.into()),
                 "lock_after" => s.lock_after = value.trim().parse().ok().filter(|v| (3..=600).contains(v)).unwrap_or(5),
                 "bedtime" => s.bedtime = value.trim().parse().ok().filter(|v| *v <= 240).unwrap_or(0),
+                "catalog" if value.trim().starts_with("http") => s.catalog = Some(value.trim().to_string()),
                 _ => {}
             }
         }
@@ -51,7 +55,10 @@ impl Settings {
             Folder::Tf2 => "tf2".to_string(),
             Folder::Path(p) => p.display().to_string(),
         };
-        let text = format!("folder={folder}\nlock_after={}\nbedtime={}\n", self.lock_after, self.bedtime);
+        let mut text = format!("folder={folder}\nlock_after={}\nbedtime={}\n", self.lock_after, self.bedtime);
+        if let Some(catalog) = &self.catalog {
+            text.push_str(&format!("catalog={catalog}\n"));
+        }
         let tmp = save.join("settings.ini.new");
         std::fs::write(&tmp, text)?;
         std::fs::rename(tmp, save.join("settings.ini"))
@@ -81,7 +88,12 @@ mod tests {
     fn keeps_the_chosen_folder_and_timers() {
         let save = std::env::temp_dir().join(format!("shelf-settings-{}", std::process::id()));
         assert_eq!(Settings::load(&save), Settings::default());
-        let chosen = Settings { folder: Folder::Path("/media/tf2/English books ".into()), lock_after: 10, bedtime: 30 };
+        let chosen = Settings {
+            folder: Folder::Path("/media/tf2/English books ".into()),
+            lock_after: 10,
+            bedtime: 30,
+            catalog: Some("http://127.0.0.1:8765/pocket-dir.json".into()),
+        };
         chosen.store(&save).unwrap();
         assert_eq!(Settings::load(&save), chosen);
         assert_eq!(chosen.root(None), Some(PathBuf::from("/media/tf2/English books ")));

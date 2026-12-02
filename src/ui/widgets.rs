@@ -213,6 +213,47 @@ pub fn folder_icon(c: &Canvas, cx: f32, cy: f32, s: f32, color: Color) {
     c.fill(cx - w / 2.0, cy - h / 2.0, w, h, s * 0.08, color);
 }
 
+/// A cloud, for something online not downloaded yet.
+pub fn cloud_icon(c: &Canvas, cx: f32, cy: f32, s: f32, color: Color) {
+    c.circle(cx - s * 0.2, cy + s * 0.06, s * 0.2, color);
+    c.circle(cx + s * 0.04, cy - s * 0.08, s * 0.27, color);
+    c.circle(cx + s * 0.25, cy + s * 0.08, s * 0.18, color);
+    c.fill(cx - s * 0.2, cy + s * 0.04, s * 0.45, s * 0.22, 0.0, color);
+}
+
+/// An arrow down onto a line, for downloading.
+pub fn download_icon(c: &Canvas, cx: f32, cy: f32, s: f32, color: Color) {
+    let t = s * 0.1;
+    c.line(cx, cy - s * 0.38, cx, cy + s * 0.12, t, color);
+    c.line(cx - s * 0.22, cy - s * 0.1, cx, cy + s * 0.12, t, color);
+    c.line(cx + s * 0.22, cy - s * 0.1, cx, cy + s * 0.12, t, color);
+    c.line(cx - s * 0.3, cy + s * 0.36, cx + s * 0.3, cy + s * 0.36, t, color);
+}
+
+/// A round badge at (cx, cy) for an online download: a cloud while it is
+/// not asked for, a ring filling up while it comes, `icon` drawn inside.
+/// `state` is what [`shelf::online::Status::wanted`] says.
+pub fn download_badge(c: &Canvas, cx: f32, cy: f32, r: f32, state: Option<Option<f32>>, time: f64, big: bool) {
+    c.circle(cx, cy, r, alpha(cv::BLACK, 0.58));
+    match state {
+        None if big => download_icon(c, cx, cy, r * 1.15, cv::WHITE),
+        None => cloud_icon(c, cx, cy, r * 1.25, cv::WHITE),
+        Some(done) => {
+            let w = (r * 0.16).max(3.0);
+            c.ring(cx, cy, r - w, r, 0.0, 360.0, alpha(cv::WHITE, 0.22));
+            match done {
+                Some(f) => c.ring(cx, cy, r - w, r, -90.0, -90.0 + 360.0 * f.max(0.02), cv::ACCENT),
+                None => {
+                    // Waiting: a short arc going round.
+                    let a = (time * 240.0 % 360.0) as f32;
+                    c.ring(cx, cy, r - w, r, a, a + 70.0, cv::ACCENT_HI);
+                }
+            }
+            download_icon(c, cx, cy, r * 0.95, cv::WHITE);
+        }
+    }
+}
+
 pub fn play_icon(c: &Canvas, cx: f32, cy: f32, s: f32, playing: bool, color: Color) {
     if playing {
         c.fill(cx - s * 0.32, cy - s * 0.4, s * 0.24, s * 0.8, s * 0.06, color);

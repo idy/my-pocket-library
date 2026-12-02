@@ -13,6 +13,7 @@ pub mod index;
 pub mod library;
 pub mod mp3;
 pub mod natural;
+pub mod online;
 pub mod pdf;
 pub mod places;
 pub mod power;
