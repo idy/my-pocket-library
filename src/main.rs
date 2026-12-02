@@ -22,5 +22,6 @@ fn main() {
     let mut app = ui::app::App::new();
     while !unsafe { ffi::WindowShouldClose() } && app.frame() {}
     app.close();
+    drop(app);
     unsafe { ffi::CloseWindow() };
 }

@@ -6,14 +6,11 @@
 // Drawing takes a position, a size and colours.
 #![allow(clippy::too_many_arguments)]
 
-use super::text::{Face, Text, EM};
+use super::text::{Face, Text};
 use raylib_sys::{self as ffi, Color, Rectangle, Vector2};
 
 pub const W: f32 = 640.0;
 pub const H: f32 = 480.0;
-
-/// Fraction of the font size from the top of a line to the middle of its glyphs.
-const MIDLINE: f32 = 0.56;
 
 pub const fn rgb(hex: u32) -> Color {
     Color { r: (hex >> 16) as u8, g: (hex >> 8) as u8, b: hex as u8, a: 255 }
@@ -177,21 +174,21 @@ impl Canvas {
 
     /// `s` from `x`, centered vertically on `cy`. Returns its width.
     pub fn text_mid(&self, t: &Text, face: Face, s: &str, x: f32, cy: f32, size: f32, color: Color) -> f32 {
-        self.text(t, face, s, x, cy - size * EM * MIDLINE, size, color);
+        self.text(t, face, s, x, cy - t.midline(face, size), size, color);
         t.measure(face, s, size)
     }
 
     /// `s` ending at `right`, centered vertically on `cy`. Returns its left edge.
     pub fn text_right(&self, t: &Text, face: Face, s: &str, right: f32, cy: f32, size: f32, color: Color) -> f32 {
         let x = right - t.measure(face, s, size);
-        self.text(t, face, s, x, cy - size * EM * MIDLINE, size, color);
+        self.text(t, face, s, x, cy - t.midline(face, size), size, color);
         x
     }
 
     /// `s` centered on (cx, cy).
     pub fn text_center(&self, t: &Text, face: Face, s: &str, cx: f32, cy: f32, size: f32, color: Color) {
         let x = cx - t.measure(face, s, size) / 2.0;
-        self.text(t, face, s, x, cy - size * EM * MIDLINE, size, color);
+        self.text(t, face, s, x, cy - t.midline(face, size), size, color);
     }
 
     /// A texture stretched over the logical rectangle.

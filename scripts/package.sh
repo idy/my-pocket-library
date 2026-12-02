@@ -47,10 +47,9 @@ cargo build --release --locked --target "$target" --features gizlet-os
 sh scripts/fetch-pdfium.sh linux-arm64 "$root/vendor/pdfium-linux-arm64"
 
 rm -rf "$out"
-mkdir -p "$out/bin" "$out/lib" "$out/assets/fonts" "$out/licenses/pdfium"
+mkdir -p "$out/bin" "$out/lib" "$out/licenses/pdfium"
 cp "target/$target/release/shelf" "$out/bin/shelf"
 cp vendor/pdfium-linux-arm64/lib/libpdfium.so "$out/lib/"
-cp assets/fonts/*.ttf "$out/assets/fonts/"
 cp LICENSE "$out/licenses/shelf-MIT.txt"
 cp NOTICE.md "$out/licenses/NOTICE.md"
 cp assets/fonts/Inter-OFL.txt assets/fonts/SpaceGrotesk-OFL.txt assets/fonts/DroidSansFallback-LICENSE.txt "$out/licenses/"

@@ -66,7 +66,7 @@ Gizlet OS with runtime 1, which carries raylib and GStreamer with FFmpeg's decod
 GIZLET_RAYLIB_LIB=/path/to/gizlet-os/bazel-bin/runtime ./scripts/dev.sh package
 ```
 
-`package` writes `dist/io.gizlet.shelf-<version>-aarch64-unknown-linux-gnu-lite.gzl` with `bin/shelf`, PDFium in `lib/`, the fonts and every license. Build runtime 1's raylib in a [gizlet/os](https://github.com/gizlet/os) checkout with `bazel build --config=r36s //runtime:raylib`. Install on a handheld with `gizlet install shelf.gzl`.
+`package` writes `dist/io.gizlet.shelf-<version>-aarch64-unknown-linux-gnu-lite.gzl` with `bin/shelf`, PDFium in `lib/`, and the license notices. The shelf, article reader and subtitles use rayui to load Gizlet Sans from `GIZLET_FONT_DIR`. When the Runtime font pair is unavailable, rayui uses its embedded fallback fonts. Build runtime 1's raylib in a [gizlet/os](https://github.com/gizlet/os) checkout with `bazel build --config=r36s //runtime:raylib`. Install on a handheld with `gizlet install shelf.gzl`.
 
 Try it on a computer with generated content:
 

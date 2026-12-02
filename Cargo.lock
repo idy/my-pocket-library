@@ -473,6 +473,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rayui"
+version = "0.1.1"
+source = "git+https://github.com/gizlet/rayui?tag=v0.1.1#89ac50b742cf081a16bf5d1040c0ad1f6d15097c"
+dependencies = [
+ "libc",
+ "raylib-sys",
+ "ttf-parser",
+]
+
+[[package]]
 name = "regex"
 version = "1.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -612,13 +622,14 @@ dependencies = [
 
 [[package]]
 name = "shelf"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "flate2",
  "image",
  "libc",
  "libloading 0.9.1",
  "raylib-sys",
+ "rayui",
  "serde",
  "serde_json",
  "sha2",
@@ -681,6 +692,12 @@ dependencies = [
  "filetime",
  "libc",
 ]
+
+[[package]]
+name = "ttf-parser"
+version = "0.25.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
 name = "typenum"

@@ -79,20 +79,6 @@ pub struct Ctx {
     tf2_checked: f64,
 }
 
-fn fonts_dir() -> PathBuf {
-    let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Some(dir) = std::env::var_os("GIZLET_APP_DIR") {
-        candidates.push(PathBuf::from(dir).join("assets/fonts"));
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(bin) = exe.parent() {
-            candidates.push(bin.join("../assets/fonts"));
-        }
-    }
-    candidates.push("assets/fonts".into());
-    candidates.into_iter().find(|d| d.join("Inter-Regular.ttf").is_file()).unwrap_or_else(|| "assets/fonts".into())
-}
-
 impl Ctx {
     fn new(scale: f32) -> Ctx {
         let save = shelf::save_dir();
@@ -102,7 +88,7 @@ impl Ctx {
             std::process::exit(1);
         });
         let mut ctx = Ctx {
-            text: Text::load(&fonts_dir(), scale, &all_texts()),
+            text: Text::new(scale, &all_texts()),
             input: Controls::new(),
             dt: 0.0,
             time: 0.0,
@@ -444,6 +430,7 @@ impl App {
     /// One frame. False to quit.
     pub fn frame(&mut self) -> bool {
         let ctx = &mut self.ctx;
+        ctx.text.resize(Canvas::now().scale());
         ctx.dt = unsafe { ffi::GetFrameTime() }.min(0.1);
         ctx.time = unsafe { ffi::GetTime() };
         ctx.input.poll(ctx.dt, ctx.time);
