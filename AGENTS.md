@@ -19,7 +19,7 @@ Run these from the repository root. `./scripts/dev.sh test` must pass before eac
 
 - `gizlet.toml` describes the app for the Store and devices, as the [format specification](https://github.com/gizlet/gizlet/blob/main/docs/gizlet-toml.md) defines. Keep `id`, the package targets, and the save layout compatible with released versions.
 - Every push to `main` publishes `<version>-dev.<run number>` to the Store's dev channel. To publish a stable release, push the tag `v<version>` on a commit in `main`, then raise `version` in a pull request. Keep `version` free of `-` and `+` suffixes.
-- Design for the R36S: a 640×480 screen, every screen usable with the D-pad, A, and B, and keyboard equivalents on desktop. Controls follow `gizlet-device-input` (`GIZLET_INPUT_CONFIG` and `GIZLET_SWAP_AB`).
+- Design for Gizlet handhelds: lay the UI out on the 640×480 logical screen, which is scaled to the panel (640×480 on the R36S, 1024×768 on the R36MAX2). On Gizlet OS the window opens at the panel's own size. Every screen usable with the D-pad, A, and B, and keyboard equivalents on desktop. Controls follow `gizlet-device-input` (`GIZLET_INPUT_CONFIG` and `GIZLET_SWAP_AB`).
 - Keep profile progress and settings under `GIZLET_SAVE_DIR`. The catalog and media belong to the library folder shared by profiles using that folder. Choose localized text from `GIZLET_LANG`.
 - Ship only code and assets the project may redistribute. Record each third-party asset in `ASSETS.md` and keep the license notices of copied code.
 - Keep `README.md` and this file current when commands, controls, structure, or rules change.

@@ -83,7 +83,7 @@ SHELF_TF2=$PWD/samples/library ./scripts/dev.sh run
 | `GIZLET_SWAP_AB` | `1` to swap controller A and B when no `GIZLET_INPUT_CONFIG` is loaded |
 | `SHELF_TF2` | A folder to treat as the TF2 card |
 | `SHELF_CATALOG` | Override the catalog URL, for example `http://127.0.0.1:8765/pocket-dir.json`. A `catalog=` entry in `settings.ini` also overrides the default |
-| `SHELF_WINDOW` | Window size, such as `1280x960` |
+| `SHELF_WINDOW` | The desktop window size, such as `1280x960`. On Gizlet OS the app takes the panel's size |
 | `SHELF_SCRIPT`, `SHELF_CAPTURE` | Scripted presses (`A A Right Y wait:6 A*2.2`) and a PNG written when they end; `tools/screenshots.sh` uses them |
 | `SHELF_PDFIUM`, `SHELF_GST_LIB` | Where to load PDFium and GStreamer from |
 | `GIZLET_POWER_SOCKET` | Another power service socket, for tests |
