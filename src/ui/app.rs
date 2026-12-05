@@ -231,7 +231,7 @@ impl Ctx {
     }
 }
 
-/// Every fixed text, so the fallback font holds their characters from the start.
+/// Every fixed text, so the font atlas holds their characters from the start.
 fn all_texts() -> String {
     let keys = [
         "app",

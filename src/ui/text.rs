@@ -43,7 +43,7 @@ fn label(text: &str) -> CString {
 
 impl Text {
     pub fn new(scale: f32, labels: &str) -> Self {
-        Self { fonts: RefCell::new(Fonts::new([labels])), atlas_px: (SIZE * scale).round() as u32 }
+        Self { fonts: RefCell::new(Fonts::new([labels, CLOSING, OPENING])), atlas_px: (SIZE * scale).round() as u32 }
     }
 
     pub fn resize(&mut self, scale: f32) {
