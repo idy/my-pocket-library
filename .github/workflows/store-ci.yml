@@ -8,6 +8,10 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
+concurrency:
+  group: store-ci-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions: {}
 
 jobs:
@@ -22,6 +26,7 @@ jobs:
         with:
           lfs: true
           persist-credentials: false
+      - uses: gizlet/.github/.github/actions/version@latest
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
           repository: gizlet/os
@@ -85,9 +90,9 @@ jobs:
   release:
     needs: packages
     if: >-
-      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')) ||
-      (github.event_name == 'workflow_dispatch' && github.ref_type == 'tag')
+      github.event_name == 'push' ||
+      (github.event_name == 'workflow_dispatch' && (github.ref_type == 'tag' || github.ref == 'refs/heads/main'))
     permissions:
       contents: write
       id-token: write
-    uses: gizlet/.github/.github/workflows/store-release.yml@latest
+    uses: gizlet/.github/.github/workflows/store-channels.yml@latest
