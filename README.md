@@ -33,16 +33,16 @@ This example writes to `./xxx-shelf` next to `./xxx`. You can specify a differen
 | Handheld | Keyboard | Does |
 | --- | --- | --- |
 | D-pad | Arrows or WASD | Move; turn pages (Left/Right) and scroll (Up/Down) in a book; previous and next line of subtitles; seek ±10 s while playing |
-| A | Enter, K or Space | Open; play or pause; hold 2 s to unlock |
-| B | Escape, J or Backspace | Back within the library |
+| A | Space, Enter or K | Open; play or pause; hold 2 s to unlock |
+| B | Backspace or J | Back within the library |
 | Fn | Close the window | Exit to the Launcher |
-| X | I or Tab | Search on the shelf; elsewhere options: display, speed, repeat, auto turn, bedtime |
+| X | I | Search on the shelf; elsewhere options: display, speed, repeat, auto turn, bedtime |
 | Y | U | Listen with the screen locking |
 | L / R | Q / E | Ten covers at a time on the shelf; previous and next track |
-| Volume | `-` / `=` | Volume, also while locked |
-| Power | P | Lights the locked screen |
+| Volume | `-` / `=` | Volume, also while locked (desktop, when unbound in `GIZLET_INPUT_CONFIG`) |
+| Power | Any non-volume key (e.g. P / Start) | Lights the locked screen |
 
-A and B follow the Launcher's swap setting (`GIZLET_SWAP_AB`). The UI is in English or Simplified Chinese from `GIZLET_LANG`.
+Controls follow [gizlet/device-input](https://github.com/gizlet/device-input): custom mappings from `GIZLET_INPUT_CONFIG` and the Launcher's A/B swap setting (`GIZLET_SWAP_AB`) apply automatically. The UI is in English or Simplified Chinese from `GIZLET_LANG`.
 
 ## Requirements on the handheld
 
@@ -79,6 +79,8 @@ SHELF_TF2=$PWD/samples/library ./scripts/dev.sh run
 | --- | --- |
 | `GIZLET_SAVE_DIR` | The profile's save folder (`./save` by default) |
 | `GIZLET_LANG` | `zh-CN` for Chinese |
+| `GIZLET_INPUT_CONFIG` | Path to a [gizlet/device-input](https://github.com/gizlet/device-input) JSON mapping file |
+| `GIZLET_SWAP_AB` | `1` to swap controller A and B when no `GIZLET_INPUT_CONFIG` is loaded |
 | `SHELF_TF2` | A folder to treat as the TF2 card |
 | `SHELF_CATALOG` | Override the catalog URL, for example `http://127.0.0.1:8765/pocket-dir.json`. A `catalog=` entry in `settings.ini` also overrides the default |
 | `SHELF_WINDOW` | Window size, such as `1280x960` |

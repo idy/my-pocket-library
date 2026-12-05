@@ -10,9 +10,10 @@ user's own storage.
 
 | Files | From | License |
 | --- | --- | --- |
-| `src/places.rs`, `src/ui/canvas.rs`, `src/ui/text.rs`, `src/ui/input.rs` | [Emulation Center](https://github.com/gizlet/emulation-center), Copyright (c) 2026 gizlet | MIT |
+| `src/places.rs`, `src/ui/canvas.rs`, `src/ui/text.rs` | [Emulation Center](https://github.com/gizlet/emulation-center), Copyright (c) 2026 gizlet | MIT |
 | `scripts/package.sh`, `scripts/pack.py`, `scripts/zig-cc` | [Overeaten](https://github.com/gizlet/overeaten), Copyright (c) 2026 gizlet | MIT |
 | UI font atlases | [rayui](https://github.com/gizlet/rayui), Copyright (c) 2026 gizlet | MIT |
+| Controls mapping and evdev reader | [gizlet-device-input](https://github.com/gizlet/device-input), Copyright (c) 2026 gizlet | MIT |
 
 The MIT License of those projects:
 
