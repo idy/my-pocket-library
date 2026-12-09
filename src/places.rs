@@ -105,6 +105,7 @@ pub enum PlaceKind {
     Home,
     Media,
     Mnt,
+    Volume,
 }
 
 /// Where the folder picker starts.
@@ -113,11 +114,60 @@ pub fn places(tf2: Option<&Path>) -> Vec<(PlaceKind, PathBuf)> {
     if let Some(tf2) = tf2 {
         out.push((PlaceKind::Tf2, tf2.to_path_buf()));
     }
-    let home = std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_dir()).unwrap_or_else(|| "/home".into());
-    for (kind, path) in [(PlaceKind::Home, home), (PlaceKind::Media, "/media".into()), (PlaceKind::Mnt, "/mnt".into())]
+    #[cfg(windows)]
     {
-        if path.is_dir() && tf2 != Some(path.as_path()) {
-            out.push((kind, path));
+        if let Some(home) =
+            std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from).filter(|h| h.is_dir())
+        {
+            if tf2 != Some(home.as_path()) {
+                out.push((PlaceKind::Home, home));
+            }
+        }
+        extern "system" {
+            fn GetLogicalDrives() -> u32;
+        }
+        let mask = unsafe { GetLogicalDrives() };
+        for i in 0..26u32 {
+            if (mask & (1 << i)) != 0 {
+                let letter = (b'A' + i as u8) as char;
+                let root = PathBuf::from(format!("{letter}:\\"));
+                if root.is_dir() && tf2 != Some(root.as_path()) {
+                    out.push((PlaceKind::Volume, root));
+                }
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_dir()) {
+            if tf2 != Some(home.as_path()) {
+                out.push((PlaceKind::Home, home));
+            }
+        }
+        if let Ok(entries) = std::fs::read_dir("/Volumes") {
+            let mut vols: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_dir()
+                        && std::fs::canonicalize(p).is_ok_and(|c| c != Path::new("/"))
+                        && tf2 != Some(p.as_path())
+                })
+                .collect();
+            vols.sort();
+            for v in vols {
+                out.push((PlaceKind::Volume, v));
+            }
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let home = std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_dir()).unwrap_or_else(|| "/home".into());
+        for (kind, path) in [(PlaceKind::Home, home), (PlaceKind::Media, "/media".into()), (PlaceKind::Mnt, "/mnt".into())]
+        {
+            if path.is_dir() && tf2 != Some(path.as_path()) {
+                out.push((kind, path));
+            }
         }
     }
     out

@@ -10,10 +10,10 @@ user's own storage.
 
 | Files | From | License |
 | --- | --- | --- |
-| `src/places.rs`, `src/ui/canvas.rs`, `src/ui/text.rs` | [Emulation Center](https://github.com/gizlet/emulation-center), Copyright (c) 2026 gizlet | MIT |
-| `scripts/package.sh`, `scripts/pack.py`, `scripts/zig-cc` | [Overeaten](https://github.com/gizlet/overeaten), Copyright (c) 2026 gizlet | MIT |
-| UI font atlases | [rayui](https://github.com/gizlet/rayui), Copyright (c) 2026 gizlet | MIT |
-| Controls mapping and evdev reader | [gizlet-device-input](https://github.com/gizlet/device-input), Copyright (c) 2026 gizlet | MIT |
+| `src/places.rs`, `src/ui/canvas.rs`, `src/ui/text.rs` | [Emulation Center](https://github.com/gizlet/emulation-center) and [rayui](https://github.com/gizlet/rayui), Copyright (c) 2026 gizlet | MIT |
+| `scripts/package.sh`, `scripts/pack.py`, `scripts/zig-cc`, `.cargo/config.toml`, `scripts/msvc-static-crt.cmake` | [Overeaten](https://github.com/gizlet/overeaten) and [Models Viewer](https://github.com/gizlet/models-viewer), Copyright (c) 2026 gizlet | MIT |
+| UI font atlases (`licenses/rayui-MIT.txt`) | [rayui](https://github.com/gizlet/rayui), Copyright (c) 2026 gizlet | MIT |
+| Controls mapping and evdev reader (`licenses/gizlet-device-input-MIT.txt`) | [gizlet-device-input](https://github.com/gizlet/device-input), Copyright (c) 2026 gizlet | MIT |
 
 The MIT License of those projects:
 
@@ -47,14 +47,17 @@ The UI loads Gizlet Sans from the selected Gizlet Runtime. Rayui embeds the foll
 
 ## PDFium
 
-The package carries `lib/libpdfium.so`, PDFium as built by
-[pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) (release
+Each package carries its platform's PDFium shared library (`lib/libpdfium.so` on
+Gizlet OS, `lib/libpdfium.dylib` on macOS, `lib/pdfium.dll` on Windows) as built
+by [pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) (release
 `chromium/8193`), unmodified. PDFium is under the BSD-3-Clause and Apache 2.0
 licenses; it and the libraries built into it carry the notices in
 `licenses/pdfium/`.
 
 ## Runtime
 
-The UI links raylib 6.0 (zlib license), and playback loads GStreamer and
-FFmpeg (LGPL), from Gizlet runtime 1, which is part of Gizlet OS and not
-included in this package.
+On Gizlet OS, the UI links raylib 6.0 (zlib license) and playback loads
+GStreamer and FFmpeg (LGPL) from Gizlet runtime 1, which is part of Gizlet OS
+and not included in the `lite` package. Desktop `full` packages statically link
+raylib 6.0 (zlib license) and use the host OS's native AVFoundation (macOS) or
+Media Foundation (Windows) APIs.

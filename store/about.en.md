@@ -10,4 +10,4 @@ Press Y to listen. A few seconds later the screen locks and turns off while the 
 
 ## Your library
 
-The app browses the directory structure on the card. Albums with a shared cover show a chapter list. To add an online catalog, sync it in Settings and download an episode or a whole album. Downloaded content plays offline and profiles using the same library folder share it. Reading progress and history are saved separately for each profile. This package ships without a catalog or media.
+The app browses your library folder on a Gizlet handheld's TF2 card, or a local folder or external drive on macOS and Windows. Albums with a shared cover show a chapter list. To add an online catalog, sync it in Settings and download an episode or a whole album. Downloaded content plays offline and profiles using the same library folder share it. Reading progress and history are saved separately for each profile. This package ships without a catalog or media.

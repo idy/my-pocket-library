@@ -4,10 +4,10 @@ My Pocket Library is a Gizlet app for children to read along with timed subtitle
 
 <p align="center">
   <img src="store/screenshots/shelf.png" width="48%" alt="The shelf, browsing a folder of picture books">&nbsp;
-  <img src="store/screenshots/reader.png" width="48%" alt="A picture book page reading aloud">
+  <img src="store/screenshots/transcript.png" width="48%" alt="Reading along with timed subtitles">
   <br>
-  <img src="store/screenshots/listen.png" width="48%" alt="Listening to a textbook's page tracks">&nbsp;
-  <img src="store/screenshots/unlock.png" width="48%" alt="The locked screen asking to hold A">
+  <img src="store/screenshots/reader.png" width="48%" alt="A picture book page reading aloud">&nbsp;
+  <img src="store/screenshots/listen.png" width="48%" alt="Listening to a book's page tracks">
 </p>
 
 ## Features
@@ -36,13 +36,28 @@ This example writes to `./xxx-shelf` next to `./xxx`. You can specify a differen
 | A | Space, Enter or K | Open; play or pause; hold 2 s to unlock |
 | B | Backspace or J | Back within the library |
 | Fn | Close the window | Exit to the Launcher |
-| X | I | Search on the shelf; elsewhere options: display, speed, repeat, auto turn, bedtime |
+| X | I | Search on the shelf (type directly on desktop keyboards); elsewhere options: display, speed, repeat, auto turn, bedtime |
 | Y | U | Listen with the screen locking |
 | L / R | Q / E | Ten covers at a time on the shelf; previous and next track |
 | Volume | `-` / `=` | Volume, also while locked (desktop, when unbound in `GIZLET_INPUT_CONFIG`) |
 | Power | Any non-volume key (e.g. P / Start) | Lights the locked screen |
 
 Controls follow [gizlet/device-input](https://github.com/gizlet/device-input): custom mappings from `GIZLET_INPUT_CONFIG` and the Launcher's A/B swap setting (`GIZLET_SWAP_AB`) apply automatically. The UI is in English or Simplified Chinese from `GIZLET_LANG`.
+
+## Supported platforms
+
+My Pocket Library ships self-contained packages for four targets in `gizlet.toml`:
+
+| Platform | Target | Tier | Playback & PDF |
+| --- | --- | --- | --- |
+| Gizlet OS (R36S, R36MAX2) | `aarch64-unknown-linux-gnu` | `lite` | Gizlet runtime 1 GStreamer + bundled PDFium |
+| macOS (Apple silicon) | `aarch64-apple-darwin` | `full` | Native AVFoundation (no external installs) + bundled PDFium |
+| macOS (Intel) | `x86_64-apple-darwin` | `full` | Native AVFoundation (no external installs) + bundled PDFium |
+| Windows x64 | `x86_64-pc-windows-msvc` | `full` | Native Media Foundation (static CRT, no VC++ redistributable) + bundled PDFium |
+
+On desktop platforms, the window is resizable with HiDPI support and fills any screen ratio edge-to-edge without letterboxing. When no TF2 card is mounted, it defaults to a local library folder inside `GIZLET_SAVE_DIR/library` (or any local folder or external volume chosen in Settings). Optional GStreamer libraries are still used as a fallback on desktop for formats native players do not decode (such as `.ogg`/`.opus`/`.mkv`).
+
+No browser (`wasm32-unknown-emscripten`) package is shipped: My Pocket Library browses local library folders, caches media offline on disk, renders PDFs with native PDFium, and fetches external library catalogs blocked by the web player's Content-Security-Policy.
 
 ## Requirements on the handheld
 
@@ -53,9 +68,9 @@ Gizlet OS with runtime 1, which carries raylib and GStreamer with FFmpeg's decod
 | Tool | Version | For |
 | --- | --- | --- |
 | Rust | 1.88 or newer | Everything |
-| CMake and a C compiler | | The desktop raylib that `raylib-sys` builds |
-| GStreamer 1.x with base, good and libav plugins | | Playback on a computer (`brew install gstreamer`, or `apt install gstreamer1.0-plugins-good gstreamer1.0-libav`) |
-| zig | 0.17.1 | The device build |
+| CMake and a C/C++ compiler | | Desktop raylib (`raylib-sys`) and native macOS/Windows media bridge |
+| GStreamer 1.x (optional on macOS/Windows) | | Playback on Linux desktops (`apt install gstreamer1.0-plugins-good gstreamer1.0-libav`), or fallback for `.ogg`/`.mkv` on macOS/Windows |
+| zig | 0.17.1 | The Gizlet OS cross-build |
 | Python | 3.11 or newer, or `uv` | Packaging (`PYTHON` names another interpreter) |
 | ffmpeg | | `tools/make-samples.py` and `tools/normalize.py` |
 
@@ -64,9 +79,11 @@ Gizlet OS with runtime 1, which carries raylib and GStreamer with FFmpeg's decod
 ./scripts/dev.sh build
 ./scripts/dev.sh test     # unit tests without raylib, then the UI build
 GIZLET_RAYLIB_LIB=/path/to/gizlet-os/bazel-bin/runtime ./scripts/dev.sh package
+./scripts/dev.sh package aarch64-apple-darwin x86_64-apple-darwin   # on macOS
+./scripts/dev.sh package x86_64-pc-windows-msvc                     # on Windows
 ```
 
-`package` writes `dist/io.gizlet.shelf-<version>-aarch64-unknown-linux-gnu-lite.gzl` with `bin/shelf`, PDFium in `lib/`, and the license notices. The shelf, article reader and subtitles use rayui to load Gizlet Sans from `GIZLET_FONT_DIR`. When the Runtime font pair is unavailable, rayui uses its embedded fallback fonts. Build runtime 1's raylib in a [gizlet/os](https://github.com/gizlet/os) checkout with `bazel build --config=r36s //runtime:raylib`. Install on a handheld with `gizlet install shelf.gzl`.
+`package` writes `dist/io.gizlet.shelf-<version>-<target>-<tier>.gzl` with `bin/shelf` (or `bin/shelf.exe`), target PDFium in `lib/`, and the license notices. The shelf, article reader and subtitles use rayui to load Gizlet Sans from `GIZLET_FONT_DIR`. When the Runtime font pair is unavailable, rayui uses its embedded fallback fonts. Build runtime 1's raylib in a [gizlet/os](https://github.com/gizlet/os) checkout with `bazel build --config=r36s //runtime:raylib`. Install on a handheld with `gizlet install shelf.gzl`.
 
 Try it on a computer with generated content:
 
@@ -85,13 +102,12 @@ SHELF_TF2=$PWD/samples/library ./scripts/dev.sh run
 | `SHELF_CATALOG` | Override the catalog URL, for example `http://127.0.0.1:8765/pocket-dir.json`. A `catalog=` entry in `settings.ini` also overrides the default |
 | `SHELF_WINDOW` | The desktop window size, such as `1280x960`. On Gizlet OS the app takes the panel's size |
 | `SHELF_SCRIPT`, `SHELF_CAPTURE` | Scripted presses (`A A Right Y wait:6 A*2.2`) and a PNG written when they end; `tools/screenshots.sh` uses them |
-| `SHELF_PDFIUM`, `SHELF_GST_LIB` | Where to load PDFium and GStreamer from |
+| `SHELF_PDFIUM`, `SHELF_GST_LIB`, `SHELF_MEDIA_BACKEND` | Override PDFium/GStreamer library paths or force `native` / `gst` playback backend |
+| `SHELF_PROFILE_FRAMES` | Render `N` hidden frames and print Mali-G31 draw/vertex/FBO diagnostics |
 | `GIZLET_POWER_SOCKET` | Another power service socket, for tests |
 | `SHELF_MOUNTINFO`, `SHELF_SYSFS` | Replace `/proc/self/mountinfo` and `/sys` when finding the TF2 card |
 
 `cargo run --no-default-features --example probe -- FILE` checks PDF rendering or playback without the UI, also on a handheld through `gizlet-run`.
-
-My Pocket Library ships only for Gizlet OS. On Windows and macOS it would need GStreamer and PDFium installed beside it, so the desktop Launchers get no package yet; the desktop build is for development.
 
 ## Save folder
 
@@ -110,13 +126,13 @@ My Pocket Library ships only for Gizlet OS. On Windows and macOS it would need G
 | `src/library.rs` | The folder format: items, page audio names, `book.json` |
 | `src/index.rs`, `src/id.rs` | The library index, quick and full scans, content IDs, missing and offline items |
 | `src/progress.rs` | The progress log and its records |
-| `src/gst.rs`, `src/pdf.rs` | GStreamer and PDFium, loaded at run time |
+| `src/gst.rs`, `src/media_macos.m`, `src/media_windows.cpp`, `src/pdf.rs` | Media playback (GStreamer on Gizlet OS/Linux, native AVFoundation on macOS, native Media Foundation on Windows) and PDFium |
 | `src/power.rs`, `src/volume.rs` | The power service client and the system volume |
 | `src/online.rs` | Catalog sync and verified episode and album downloads |
-| `src/ui/` | Screens for browsing, reading along, playback, locking and settings |
+| `src/ui/` | Responsive screens with batched ShapeAtlas/SDF rendering, browsing, reading along, playback, locking and settings |
 | `tools/` | [Library rebuilder](tools/README.md), checker and converter, sample library, screenshots |
 | `skill/shelf-library/` | [Agent instructions](skill/shelf-library/SKILL.md) for organizing and converting a local library |
-| `examples/art.rs` | Draws `store/icon.png` and `store/cover.png` |
+| `examples/art.rs` | Draws `store/icon.png`, `store/cover.png`, and `store/pattern.png` |
 
 ## License
 

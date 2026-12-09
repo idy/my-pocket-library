@@ -131,6 +131,8 @@ impl Target {
     /// Draws into the target with `draw`, from a clear transparent start.
     /// Alpha is kept as drawn, so a card's rounded corners stay clear.
     pub fn paint(&mut self, clear: ffi::Color, draw: impl FnOnce()) {
+        super::profile::note_fbo_paint();
+        super::profile::note_flush();
         unsafe {
             ffi::BeginTextureMode(self.rt);
             ffi::ClearBackground(clear);
@@ -138,6 +140,7 @@ impl Target {
             ffi::BeginBlendMode(ffi::BlendMode::BLEND_CUSTOM_SEPARATE as i32);
         }
         draw();
+        super::profile::note_flush();
         unsafe {
             ffi::EndBlendMode();
             ffi::EndTextureMode();

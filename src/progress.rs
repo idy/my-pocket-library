@@ -208,13 +208,13 @@ impl Progress {
             }
             out.into_inner().map_err(|e| e.into_error())?.sync_all()?;
         }
-        std::fs::rename(tmp, self.dir.join(LOG))
+        crate::replace_file(&tmp, &self.dir.join(LOG))
     }
 
     pub fn write_state(&self) -> std::io::Result<()> {
         let tmp = self.dir.join(format!("{STATE}.new"));
         std::fs::write(&tmp, serde_json::to_vec_pretty(&self.records)?)?;
-        std::fs::rename(tmp, self.dir.join(STATE))
+        crate::replace_file(&tmp, &self.dir.join(STATE))
     }
 
     fn log(&mut self) -> std::io::Result<&mut std::fs::File> {

@@ -58,7 +58,9 @@ pub struct Reader {
     from_page: u32,
     flip: Spring,
     failed: Option<String>,
-    scale: f32,
+    /// Physical render box `(w, h)` last used for PDF/image rendering; if the
+    /// window is resized significantly, textures re-render sharply.
+    render_box: (u32, u32),
 }
 
 impl Reader {
@@ -93,7 +95,7 @@ impl Reader {
             from_page: 0,
             flip: Spring::soft(0.0),
             failed: None,
-            scale: Canvas::now().scale(),
+            render_box: Self::current_box(),
         };
         if let Some(path) = r.pdf_path(ctx) {
             ctx.renderer.request(pdf::Request {
@@ -118,11 +120,16 @@ impl Reader {
         ctx.entry_path(&self.entry, self.entry.pdf.as_ref()?)
     }
 
+    fn current_box() -> (u32, u32) {
+        let c = Canvas::now();
+        let s = c.px_scale().max(1.0);
+        (((c.w() * s).round() as u32).clamp(320, 4096), ((c.h() * s).round() as u32).clamp(240, 4096))
+    }
+
     fn box_size(&self, fit: Fit) -> (u32, u32) {
-        let s = self.scale.max(1.0);
         match fit {
-            Fit::Page => ((cv::W * s) as u32, (cv::H * s) as u32),
-            Fit::Width => ((cv::W * s) as u32, 8192),
+            Fit::Page => self.render_box,
+            Fit::Width => (self.render_box.0, 8192),
         }
     }
 
@@ -152,6 +159,14 @@ impl Reader {
 
     /// Takes finished pages and keeps only the ones near the current page.
     fn collect(&mut self, ctx: &mut Ctx) {
+        let now_box = Self::current_box();
+        if now_box.0.abs_diff(self.render_box.0) > 48 || now_box.1.abs_diff(self.render_box.1) > 48 {
+            self.render_box = now_box;
+            for (_, tex) in self.textures.drain() {
+                gfx::unload(tex);
+            }
+            self.asked.clear();
+        }
         let path = self.pdf_path(ctx);
         let mut replies = std::mem::take(&mut ctx.replies);
         replies.retain(|reply| match reply {
@@ -380,12 +395,12 @@ impl Reader {
         }
     }
 
-    /// The current page's texture and its height in logical units.
-    fn current(&self) -> Option<(Texture2D, f32)> {
+    /// The current page's texture and its height in logical units for viewport `c`.
+    fn current(&self, c: &Canvas) -> Option<(Texture2D, f32)> {
         let tex = *self.textures.get(&(self.page, fit_index(self.fit)))?;
         let h = match self.fit {
-            Fit::Page => cv::H,
-            Fit::Width => cv::W * tex.height as f32 / tex.width.max(1) as f32,
+            Fit::Page => c.h(),
+            Fit::Width => c.w() * tex.height as f32 / tex.width.max(1) as f32,
         };
         Some((tex, h))
     }
@@ -418,7 +433,8 @@ impl Screen for Reader {
                     None => Nav::Stay,
                 };
             }
-            let max_scroll = self.current().map_or(0.0, |(_, h)| (h - cv::H).max(0.0));
+            let c_now = Canvas::now();
+            let max_scroll = self.current(&c_now).map_or(0.0, |(_, h)| (h - c_now.h()).max(0.0));
             self.scroll = self.scroll.min(max_scroll);
             if ctx.input.pressed(Button::Right) {
                 self.turn(ctx, 1, false);
@@ -478,8 +494,8 @@ impl Screen for Reader {
     }
 
     fn draw(&mut self, ctx: &mut Ctx, c: &Canvas) {
-        c.fill(0.0, 0.0, cv::W, cv::H, 0.0, cv::rgb(0x2a2d33));
-        match self.current() {
+        c.fill(0.0, 0.0, c.w(), c.h(), 0.0, cv::rgb(0x2a2d33));
+        match self.current(c) {
             Some((tex, h)) => match self.fit {
                 Fit::Page => {
                     // A new page swings in from the side it came from, while
@@ -499,8 +515,17 @@ impl Screen for Reader {
                     let page_at = |tex: &Texture2D, turn: f32, a: f32| {
                         let (tw, th) = (tex.width.max(1) as f32, tex.height.max(1) as f32);
                         let away = (turn.abs() / 26.0).min(1.0);
-                        let k = (cv::W / tw).min(cv::H / th) * (1.0 - 0.1 * away);
-                        c.turned(tex, cv::W / 2.0 + turn * 4.0, cv::H / 2.0, tw * k, th * k, -turn, alpha(cv::WHITE, a), false);
+                        let k = (c.w() / tw).min(c.h() / th) * (1.0 - 0.1 * away);
+                        c.turned(
+                            tex,
+                            c.w() / 2.0 + turn * 4.0,
+                            c.h() / 2.0,
+                            tw * k,
+                            th * k,
+                            -turn,
+                            alpha(cv::WHITE, a),
+                            false,
+                        );
                     };
                     if away > 0.01 {
                         let old = self.textures.get(&(self.from_page, fit_index(self.fit)));
@@ -513,32 +538,33 @@ impl Screen for Reader {
                     page_at(&tex, turn, 1.0 - away * 0.6);
                 }
                 Fit::Width => {
-                    let max_scroll = (h - cv::H).max(0.0);
+                    let max_scroll = (h - c.h()).max(0.0);
                     self.scroll = self.scroll.clamp(0.0, max_scroll);
-                    c.clip(0.0, 0.0, cv::W, cv::H);
-                    c.texture(&tex, 0.0, -self.scroll, cv::W, h, cv::WHITE);
+                    c.clip(0.0, 0.0, c.w(), c.h());
+                    c.texture(&tex, 0.0, -self.scroll, c.w(), h, cv::WHITE);
                     c.unclip();
                     if max_scroll > 0.0 {
-                        let frac = cv::H / h;
-                        let y = (self.scroll / h) * cv::H;
-                        c.fill(cv::W - 6.0, y, 4.0, cv::H * frac, 2.0, alpha(cv::BLACK, 0.45));
+                        let frac = c.h() / h;
+                        let y = (self.scroll / h) * c.h();
+                        c.fill(c.w() - 6.0, y, 4.0, c.h() * frac, 2.0, alpha(cv::BLACK, 0.45));
                     }
                 }
             },
             None => {
                 let s = self.failed.clone().unwrap_or_else(|| "…".into());
                 ctx.text.need(&s);
-                c.text_center(&ctx.text, Face::Body, &s, cv::W / 2.0, cv::H / 2.0, 18.0, cv::DIM);
+                c.text_center(&ctx.text, Face::Body, &s, c.w() / 2.0, c.h() / 2.0, 18.0, cv::DIM);
             }
         }
-        let show = if self.menu.is_some() { 1.0 } else { (((self.overlay_until - ctx.time) / 0.3) as f32).clamp(0.0, 1.0) };
+        let show =
+            if self.menu.is_some() { 1.0 } else { (((self.overlay_until - ctx.time) / 0.3) as f32).clamp(0.0, 1.0) };
         let playing = self.playing();
         if show > 0.0 {
-            c.gradient_v(0.0, 0.0, cv::W, 76.0, alpha(cv::BLACK, 0.78 * show), alpha(cv::BLACK, 0.0));
-            c.gradient_v(0.0, 380.0, cv::W, 100.0, alpha(cv::BLACK, 0.0), alpha(cv::BLACK, 0.8 * show));
+            c.gradient_v(0.0, 0.0, c.w(), 76.0, alpha(cv::BLACK, 0.78 * show), alpha(cv::BLACK, 0.0));
+            c.gradient_v(0.0, c.h() - 100.0, c.w(), 100.0, alpha(cv::BLACK, 0.0), alpha(cv::BLACK, 0.8 * show));
             let total = if self.pages > 0 { self.pages.to_string() } else { "…".into() };
             let pages = format!("{} / {total}", self.page);
-            let left = c.text_right(&ctx.text, Face::Bold, &pages, cv::W - 24.0, 30.0, 22.0, alpha(cv::ACCENT_HI, show));
+            let left = c.text_right(&ctx.text, Face::Bold, &pages, c.w() - 24.0, 30.0, 22.0, alpha(cv::ACCENT_HI, show));
             ctx.text.need(&self.entry.title);
             let title = ctx.text.fit(Face::Bold, &self.entry.title, 22.0, left - 24.0 - 24.0);
             c.text_mid(&ctx.text, Face::Bold, &title, 24.0, 30.0, 22.0, alpha(cv::TEXT, show));
@@ -556,19 +582,20 @@ impl Screen for Reader {
             if self.menu.is_none() {
                 widgets::hints_faded(ctx, c, &hints, show);
             }
+            let audio_y = c.h() - 76.0;
             if let (Some(title), Some(p)) = (audio, &self.player) {
                 ctx.text.need(&title);
                 let label = format!("{title}  {}", clock(p.position()));
-                let label = ctx.text.fit(Face::Body, &label, 20.0, 560.0);
-                c.text_right(&ctx.text, Face::Body, &label, cv::W - 24.0, 404.0, 20.0, alpha(cv::ACCENT_HI, show));
+                let label = ctx.text.fit(Face::Body, &label, 20.0, (c.w() - 48.0).min(640.0));
+                c.text_right(&ctx.text, Face::Body, &label, c.w() - 24.0, audio_y, 20.0, alpha(cv::ACCENT_HI, show));
             } else if !self.entry.tracks.is_empty() && self.page_tracks(self.page).is_empty() {
-                c.text_right(&ctx.text, Face::Body, t("no_audio"), cv::W - 24.0, 404.0, 20.0, alpha(cv::SUB, show));
+                c.text_right(&ctx.text, Face::Body, t("no_audio"), c.w() - 24.0, audio_y, 20.0, alpha(cv::SUB, show));
             }
         }
         if playing && show < 1.0 {
             let a = 1.0 - show;
-            c.circle(cv::W - 28.0, 28.0, 18.0, alpha(cv::BLACK, 0.5 * a));
-            widgets::play_icon(c, cv::W - 28.0, 28.0, 16.0, true, alpha(cv::ACCENT_HI, a));
+            c.circle(c.w() - 28.0, 28.0, 18.0, alpha(cv::BLACK, 0.5 * a));
+            widgets::play_icon(c, c.w() - 28.0, 28.0, 16.0, true, alpha(cv::ACCENT_HI, a));
         }
         if let Some(menu) = &self.menu {
             menu.draw(ctx, c);

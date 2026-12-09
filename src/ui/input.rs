@@ -58,6 +58,11 @@ pub struct Controls {
     /// Some button other than volume was pressed this frame, including ones
     /// My Pocket Library does not use.
     any: bool,
+    /// Desktop text input collected while a text field is open (`text_mode`).
+    typed: Vec<char>,
+    typed_backspace: bool,
+    typed_enter: bool,
+    was_text_mode: bool,
     scripted: bool,
     script: Script,
 }
@@ -163,6 +168,10 @@ impl Controls {
             prev_gizlet: [false; device::BUTTONS],
             prev_guide: false,
             any: false,
+            typed: Vec::new(),
+            typed_backspace: false,
+            typed_enter: false,
+            was_text_mode: false,
             scripted: false,
             script: Script::default(),
         }
@@ -253,12 +262,18 @@ impl Controls {
         }
     }
 
-    /// Reads the controls once per frame.
-    pub fn poll(&mut self, dt: f32, time: f64) {
+    /// Reads the controls once per frame. When `text_mode` is true, desktop
+    /// keyboard letters/digits type into [`Controls::typed`] instead of
+    /// triggering mapped Gizlet buttons, while arrows and controllers still work.
+    pub fn poll(&mut self, dt: f32, time: f64, text_mode: bool) {
         let step = dt.max(1e-4);
+        self.typed.clear();
+        self.typed_backspace = false;
+        self.typed_enter = false;
         if self.scripted {
             self.script.tick(time);
             while unsafe { ffi::GetKeyPressed() } != 0 {}
+            while unsafe { ffi::GetCharPressed() } != 0 {}
             self.prev_gizlet = [false; device::BUTTONS];
             self.prev_guide = false;
             self.any = false;
@@ -268,19 +283,53 @@ impl Controls {
             }
             return;
         }
+        let entered_text = text_mode && !self.was_text_mode;
+        self.was_text_mode = text_mode;
         let mut extra_key = false;
         loop {
             let key = unsafe { ffi::GetKeyPressed() };
             if key == 0 {
                 break;
             }
+            if text_mode && !entered_text {
+                if key == K::KEY_BACKSPACE as i32 {
+                    self.typed_backspace = true;
+                } else if key == K::KEY_ENTER as i32 || key == K::KEY_KP_ENTER as i32 {
+                    self.typed_enter = true;
+                }
+            }
             if !self.is_desktop_volume_key(key) && !is_reserved_key(key) {
                 extra_key = true;
             }
         }
-        let frame = self.input.read(time, false);
-        let desktop_vol = self.desktop_volume();
+        loop {
+            let ch = unsafe { ffi::GetCharPressed() };
+            if ch == 0 {
+                break;
+            }
+            if text_mode && !entered_text {
+                if let Some(c) = char::from_u32(ch as u32) {
+                    if !c.is_control() {
+                        self.typed.push(c);
+                    }
+                }
+            }
+        }
+        let frame = self.input.read(time, text_mode);
+        let desktop_vol = if text_mode { (false, false) } else { self.desktop_volume() };
         self.apply_frame(&frame, step, desktop_vol, extra_key);
+    }
+
+    pub fn typed(&self) -> &[char] {
+        &self.typed
+    }
+
+    pub fn typed_backspace(&self) -> bool {
+        self.typed_backspace
+    }
+
+    pub fn typed_enter(&self) -> bool {
+        self.typed_enter
     }
 
     pub fn pressed(&self, b: Button) -> bool {

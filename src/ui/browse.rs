@@ -4,9 +4,12 @@
 //! are written below it. Left and Right turn one card and L and R ten; a
 //! row of four or more goes round without end. Folders come first; a
 //! folder's card shows its own `cover.jpg` or `cover.png`, else its first
-//! books' covers fanned out, and its name is its `.pocket-dir.json` title.
-//! X searches the whole library, by title, folder, tag and level, on an
-//! on-screen keyboard.
+//! books' covers inside a tinted frame, and its name is its `.pocket-dir.json`
+//! title. X searches the whole library, by title, folder, tag and level, on an
+//! on-screen keyboard (and direct desktop typing).
+//!
+//! Card faces are cached as off-screen targets keyed by cell key and visual
+//! state hash so steady frames perform zero FBO repaints.
 //!
 //! The home screen is the library's top row, with the book last read in
 //! front of it and the settings after it.
@@ -35,19 +38,24 @@ use shelf::i18n::{code, size, t};
 use shelf::index::Entry;
 use shelf::library::{Episode, Kind};
 use shelf::online::Task;
+use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 
-/// The middle of the card in front.
-const CARD_X: f32 = 320.0;
-const CARD_Y: f32 = 58.0 + CARD_H / 2.0;
 /// Room around a card's picture for its focus ring.
 const PAD: f32 = 8.0;
-/// A card `0`, `1`, `2` and `3` places from the front: how far aside it
-/// is, its scale, how far it is turned and how much it shows.
-const PLACES: [(f32, f32, f32, f32); 4] =
-    [(0.0, 1.0, 0.0, 1.0), (196.0, 0.74, 24.0, 0.62), (318.0, 0.56, 34.0, 0.26), (400.0, 0.5, 40.0, 0.0)];
+/// A card `0`..`4` places from the front: horizontal offset, scale, turn in
+/// degrees, and opacity. Extra slots fill wide desktop windows smoothly.
+const PLACES: [(f32, f32, f32, f32); 5] = [
+    (0.0, 1.0, 0.0, 1.0),
+    (196.0, 0.74, 24.0, 0.62),
+    (318.0, 0.56, 34.0, 0.28),
+    (418.0, 0.48, 38.0, 0.14),
+    (500.0, 0.44, 42.0, 0.0),
+];
 /// A row this long or longer goes round.
 const WRAP: usize = 4;
 const JUMP: i64 = 10;
+const FACE_CACHE_MAX: usize = 12;
 /// The on-screen keyboard, with the three word keys last.
 const KEYS: [&[&str]; 4] = [
     &["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"],
@@ -57,11 +65,8 @@ const KEYS: [&[&str]; 4] = [
 ];
 const QUERY_MAX: usize = 24;
 /// The list of a folder whose items share its cover.
-const LIST_X: f32 = 244.0;
-const LIST_TOP: f32 = 70.0;
 const LIST_ROW: f32 = 64.0;
-const LIST_ROWS: usize = 5;
-const LIST_COVER: (f32, f32) = (22.0, 68.0);
+const LIST_TOP: f32 = 70.0;
 
 enum Cell {
     /// A folder: its name on disk, its title, its path, how many items it
@@ -103,8 +108,15 @@ impl Cell {
 }
 
 /// Where a card's book was drawn in its box, and its corner radius: what
-/// the focus ring and the shadow follow. A fan of books has none.
+/// the focus ring and the shadow follow.
 type Outline = Option<(f32, f32, f32, f32, f32)>;
+
+struct CachedFace {
+    target: Target,
+    sig: u64,
+    outline: Outline,
+    used: u64,
+}
 
 /// The search being typed: the words, the key in focus, and what they find.
 struct Keys {
@@ -133,23 +145,29 @@ pub struct Browse {
     since: f32,
     age: f32,
     keys: Option<Keys>,
-    /// The cards drawn this frame, far ones first: each cell and its place.
-    shown: Vec<(usize, f32)>,
-    faces: Vec<Target>,
-    outlines: Vec<Outline>,
+    /// The cards drawn this frame, far ones first: each cell index, key, and distance.
+    shown: Vec<(usize, String, f32)>,
+    /// Cached off-screen card faces keyed by cell key, so idle/side cards
+    /// never repaint.
+    face_cache: HashMap<String, CachedFace>,
+    cache_tick: u64,
     /// The list, when the items share the folder's cover.
     list: Option<List>,
 }
 
 /// Where a card `d` places from the front is drawn: its offset from the
 /// middle, scale, turn in degrees and opacity.
-fn place(d: f32) -> (f32, f32, f32, f32) {
-    let a = d.abs().min(3.0);
-    let i = (a.floor() as usize).min(2);
+fn place(d: f32, wide: bool) -> (f32, f32, f32, f32) {
+    let max_slot = if wide { 4.0 } else { 3.0 };
+    let a = d.abs().min(max_slot);
+    let max_i = if wide { 3 } else { 2 };
+    let i = (a.floor() as usize).min(max_i);
     let f = a - i as f32;
     let (p, q) = (PLACES[i], PLACES[i + 1]);
+    // On 4:3 (wide == false) fade out cleanly to 0 at slot 3 as before.
+    let q_alpha = if !wide && i == 2 { 0.0 } else { q.3 };
     let side = if d < 0.0 { -1.0 } else { 1.0 };
-    (lerp(p.0, q.0, f) * side, lerp(p.1, q.1, f), -lerp(p.2, q.2, f) * side, lerp(p.3, q.3, f))
+    (lerp(p.0, q.0, f) * side, lerp(p.1, q.1, f), -lerp(p.2, q.2, f) * side, lerp(p.3, q_alpha, f))
 }
 
 /// A title's leading date, as in `2015-01-01 Time capsules`, and the rest.
@@ -207,6 +225,25 @@ fn matches(ctx: &Ctx, query: &str) -> Vec<Entry> {
     found
 }
 
+fn list_rows_for(h: f32) -> usize {
+    (((h - LIST_TOP - 54.0) / LIST_ROW).floor() as usize).max(4)
+}
+
+fn hash_dl(state: Option<Option<f32>>, time: f64, hasher: &mut impl Hasher) {
+    match state {
+        None => 0u8.hash(hasher),
+        Some(Some(f)) => {
+            1u8.hash(hasher);
+            ((f * 100.0).round() as i32).hash(hasher);
+        }
+        Some(None) => {
+            // Animate waiting spinner at ~20 Hz to keep FBO repaints modest.
+            2u8.hash(hasher);
+            ((time * 20.0).floor() as i64).hash(hasher);
+        }
+    }
+}
+
 impl Browse {
     pub fn new(ctx: &Ctx, path: Vec<String>) -> Browse {
         let mut b = Self::blank(path, None, false);
@@ -239,8 +276,8 @@ impl Browse {
             age: 0.0,
             keys: None,
             shown: Vec::new(),
-            faces: Vec::new(),
-            outlines: Vec::new(),
+            face_cache: HashMap::new(),
+            cache_tick: 0,
             list: None,
         }
     }
@@ -272,10 +309,11 @@ impl Browse {
             None => self.read_folder(ctx),
         };
         let flat = self.query.is_none() && !self.home && !self.cells.is_empty() && self.cells.iter().all(shares_cover);
-        match (flat, &self.list) {
-            (true, None) => self.list = Some(List::new(LIST_ROWS)),
+        let rows = list_rows_for(Canvas::now().h());
+        match (flat, &mut self.list) {
+            (true, None) => self.list = Some(List::new(rows)),
+            (true, Some(l)) => l.set_rows(rows),
             (false, _) => self.list = None,
-            _ => {}
         }
         // Keep the same card in front when cards came or went before it.
         if let Some((old, key)) = was {
@@ -342,7 +380,10 @@ impl Browse {
         let lang = code();
         let remote = ctx.index.remote_episodes(&here);
         let missing_in = |path: &str| {
-            remote.iter().filter(|(album, _)| *album == path || album.strip_prefix(path).is_some_and(|r| r.starts_with('/'))).count()
+            remote
+                .iter()
+                .filter(|(album, _)| *album == path || album.strip_prefix(path).is_some_and(|r| r.starts_with('/')))
+                .count()
         };
         let mut cells: Vec<Cell> = Vec::new();
         if self.home {
@@ -366,7 +407,12 @@ impl Browse {
                 let missing: Vec<&Episode> = remote.iter().filter(|(a, _)| *a == here).map(|(_, e)| *e).collect();
                 if !missing.is_empty() {
                     let bytes = missing.iter().map(|e| e.size()).sum();
-                    cells.push(Cell::Pack { album: here.clone(), missing: missing.len(), total: album.episodes.len(), bytes });
+                    cells.push(Cell::Pack {
+                        album: here.clone(),
+                        missing: missing.len(),
+                        total: album.episodes.len(),
+                        bytes,
+                    });
                 }
                 for episode in &album.episodes {
                     let path = full(&episode.dir);
@@ -416,10 +462,11 @@ impl Browse {
     }
 
     /// The cells near the front and how far from it each is, far ones first.
-    fn visible(&self) -> Vec<(usize, f32)> {
+    fn visible(&self, wide: bool) -> Vec<(usize, String, f32)> {
         let n = self.cells.len();
         let p = self.pos.value;
-        let mut out: Vec<(usize, f32)> = (0..n)
+        let max_d = if wide { 3.9 } else { 2.95 };
+        let mut out: Vec<(usize, String, f32)> = (0..n)
             .map(|i| {
                 let mut d = i as f32 - p;
                 if self.wraps() {
@@ -429,11 +476,11 @@ impl Browse {
                         d -= nf;
                     }
                 }
-                (i, d)
+                (i, self.cells[i].key(), d)
             })
-            .filter(|(_, d)| d.abs() < 2.95)
+            .filter(|(_, _, d)| d.abs() < max_d)
             .collect();
-        out.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()));
+        out.sort_by(|a, b| b.2.abs().total_cmp(&a.2.abs()));
         out
     }
 
@@ -442,6 +489,9 @@ impl Browse {
         let (left, right, up, down) =
             (i.pressed(Button::Left), i.pressed(Button::Right), i.pressed(Button::Up), i.pressed(Button::Down));
         let (a, b, x) = (i.pressed(Button::A), i.pressed(Button::B), i.pressed(Button::X));
+        let typed: Vec<char> = i.typed().to_vec();
+        let typed_bs = i.typed_backspace();
+        let typed_enter = i.typed_enter();
         let Some(k) = &mut self.keys else { return Nav::Stay };
         let width = |row: usize| KEYS[row].len() - 1;
         if left {
@@ -458,8 +508,23 @@ impl Browse {
             k.row = (k.row + 1).min(KEYS.len() - 1);
             k.col = k.col.min(width(k.row));
         }
-        let mut finish = x;
+        let mut finish = x || typed_enter;
         let mut changed = false;
+        for ch in typed {
+            if k.query.chars().count() < QUERY_MAX {
+                if ch == ' ' {
+                    if !k.query.is_empty() && !k.query.ends_with(' ') {
+                        k.query.push(' ');
+                        changed = true;
+                    }
+                } else {
+                    for c in ch.to_lowercase() {
+                        k.query.push(c);
+                    }
+                    changed = true;
+                }
+            }
+        }
         if a {
             match KEYS[k.row][k.col] {
                 "space" => {
@@ -479,7 +544,7 @@ impl Browse {
             }
             changed = true;
         }
-        if b {
+        if b || typed_bs {
             if k.query.pop().is_none() {
                 self.keys = None;
                 return Nav::Stay;
@@ -504,6 +569,77 @@ impl Browse {
             }
         }
         Nav::Stay
+    }
+
+    /// Computes a stable visual signature for a card face so unchanged cards
+    /// reuse their cached off-screen Target with zero FBO repaints.
+    fn face_signature(ctx: &mut Ctx, cell: &Cell, w: u32, h: u32, ring_u8: u8) -> u64 {
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        w.hash(&mut hasher);
+        h.hash(&mut hasher);
+        ring_u8.hash(&mut hasher);
+        let root = ctx.root().unwrap_or_default();
+        let look_id = |look: Look| match look {
+            Look::Waiting => 0u32,
+            Look::Plain => 1u32,
+            Look::Picture(tex) => tex.id + 2,
+        };
+        match cell {
+            Cell::Continue(None) => {
+                0u8.hash(&mut hasher);
+                ctx.covers.tile(Icon::Recent, CARD_W, 0xffb25a, 0xe0663a).id.hash(&mut hasher);
+            }
+            Cell::Continue(Some(e)) => {
+                1u8.hash(&mut hasher);
+                return Self::face_signature(ctx, &Cell::Item(e.clone()), w, h, ring_u8);
+            }
+            Cell::Settings => {
+                2u8.hash(&mut hasher);
+                ctx.covers.tile(Icon::Settings, CARD_W, 0x8a93a6, 0x454b5a).id.hash(&mut hasher);
+            }
+            Cell::Remote { album, episode } => {
+                3u8.hash(&mut hasher);
+                let own = ctx.index.folder_cover(album).map(|(dir, f)| (dir.to_string(), f.clone()));
+                let at = own.as_ref().map_or(album.as_str(), |(dir, _)| dir.as_str());
+                let tint = widgets::tint(album);
+                let look = ctx.covers.folder(at, own.as_ref().map(|(_, f)| f), &[], tint, &root, &ctx.renderer);
+                look_id(look).hash(&mut hasher);
+                episode.title.hash(&mut hasher);
+                hash_dl(ctx.dl.wanted(album, &episode.dir), ctx.time, &mut hasher);
+            }
+            Cell::Pack { album, .. } => {
+                4u8.hash(&mut hasher);
+                let own = ctx.index.folder_cover(album).map(|(dir, f)| (dir.to_string(), f.clone()));
+                let at = own.as_ref().map_or(album.as_str(), |(dir, _)| dir.as_str());
+                let tint = widgets::tint(album);
+                let look = ctx.covers.folder(at, own.as_ref().map(|(_, f)| f), &[], tint, &root, &ctx.renderer);
+                look_id(look).hash(&mut hasher);
+                hash_dl(ctx.dl.whole(album), ctx.time, &mut hasher);
+            }
+            Cell::Folder { title, path, books, missing, album, count, .. } => {
+                5u8.hash(&mut hasher);
+                let tint = widgets::tint(path);
+                let own = ctx.index.folder_cover(path).map(|(dir, f)| (dir.to_string(), f.clone()));
+                let books: Vec<&Entry> = books.iter().collect();
+                let at = own.as_ref().map_or(path.as_str(), |(dir, _)| dir.as_str());
+                let look = ctx.covers.folder(at, own.as_ref().map(|(_, f)| f), &books, tint, &root, &ctx.renderer);
+                look_id(look).hash(&mut hasher);
+                title.hash(&mut hasher);
+                (*album && (*missing > 0 || ctx.dl.album(path).is_some()) && (ctx.dl.album(path).is_some() || *count == 0))
+                    .hash(&mut hasher);
+                if *album {
+                    hash_dl(ctx.dl.album(path), ctx.time, &mut hasher);
+                }
+            }
+            Cell::Item(e) => {
+                6u8.hash(&mut hasher);
+                let look = ctx.covers.card(e, &root, &ctx.renderer);
+                look_id(look).hash(&mut hasher);
+                e.title.hash(&mut hasher);
+                ctx.progress.get(&e.id).is_some_and(|r| r.finished).hash(&mut hasher);
+            }
+        }
+        hasher.finish()
     }
 
     /// A picture standing on the bottom of the card's box at (x, y), in
@@ -556,11 +692,12 @@ impl Browse {
                 let own = ctx.index.folder_cover(path).map(|(dir, f)| (dir.to_string(), f.clone()));
                 let books: Vec<&Entry> = books.iter().collect();
                 let at = own.as_ref().map_or(path.as_str(), |(dir, _)| dir.as_str());
-                let look = ctx.covers.folder(at, own.as_ref().map(|(_, f)| f), &books, &root, &ctx.renderer);
+                let look = ctx.covers.folder(at, own.as_ref().map(|(_, f)| f), &books, tint, &root, &ctx.renderer);
                 let outline = match look {
                     Look::Picture(tex) => {
                         let (bx, by, w, h) = Self::stand(c, &tex, ctx.covers.size(&tex), x, y);
-                        own.map(|_| (bx, by, w, h, BOOK_RADIUS))
+                        let radius = if own.is_some() { BOOK_RADIUS } else { CARD_RADIUS };
+                        Some((bx, by, w, h, radius))
                     }
                     Look::Waiting => None,
                     Look::Plain => {
@@ -633,7 +770,7 @@ impl Browse {
         }
     }
 
-    fn label(ctx: &mut Ctx, c: &Canvas, cell: &Cell, a: f32) {
+    fn label(ctx: &mut Ctx, c: &Canvas, cell: &Cell, card_bottom: f32, a: f32) {
         // The name, kind, level and progress of the card in front, below it.
         let (name, about, done) = match cell {
             Cell::Folder { title, count, about, missing, path, .. } => {
@@ -664,7 +801,11 @@ impl Browse {
             }
             Cell::Continue(None) => (t("recent_sub").to_string(), t("start_reading").to_string(), None),
             Cell::Continue(Some(e)) => {
-                let done = ctx.progress.get(&e.id).map(|r| if r.finished { 1.0 } else { r.pct as f32 }).filter(|&p| p > 0.0);
+                let done = ctx
+                    .progress
+                    .get(&e.id)
+                    .map(|r| if r.finished { 1.0 } else { r.pct as f32 })
+                    .filter(|&p| p > 0.0);
                 (t("recent_sub").to_string(), split_date(&e.title).1.to_string(), done)
             }
             Cell::Settings => (t("settings").to_string(), t("settings_sub").to_string(), None),
@@ -673,74 +814,122 @@ impl Browse {
                 let mut parts = vec![kind_label(e).to_string()];
                 parts.extend(e.difficulty.clone().or_else(|| e.meta.level.clone()));
                 parts.extend(e.tags.iter().take(2).cloned());
-                let done = ctx.progress.get(&e.id).map(|r| if r.finished { 1.0 } else { r.pct as f32 }).filter(|&p| p > 0.0);
+                let done = ctx
+                    .progress
+                    .get(&e.id)
+                    .map(|r| if r.finished { 1.0 } else { r.pct as f32 })
+                    .filter(|&p| p > 0.0);
                 (rest.to_string(), parts.join(" · "), done)
             }
         };
         ctx.text.need(&name);
         ctx.text.need(&about);
-        let name = ctx.text.fit(Face::Bold, &name, 26.0, 580.0);
-        c.text_center(&ctx.text, Face::Bold, &name, cv::W / 2.0, 350.0, 26.0, alpha(cv::TEXT, a));
-        let about = ctx.text.fit(Face::Body, &about, 19.0, 580.0);
-        c.text_center(&ctx.text, Face::Body, &about, cv::W / 2.0, 381.0, 19.0, alpha(cv::SUB, a));
+        let max_w = (c.w() - 60.0).min(760.0);
+        let cx = c.w() / 2.0;
+        let name_y = card_bottom + 25.0;
+        let about_y = name_y + 31.0;
         if let Some(p) = done {
             let color = if p >= 1.0 { cv::SUCCESS } else { cv::ACCENT };
-            widgets::bar(c, cv::W / 2.0 - 100.0, 399.0, 200.0, 6.0, p, alpha(color, a));
+            widgets::bar(c, cx - 100.0, about_y + 18.0, 200.0, 6.0, p, alpha(color, a));
         }
+        let name = ctx.text.fit(Face::Bold, &name, 26.0, max_w);
+        c.text_center(&ctx.text, Face::Bold, &name, cx, name_y, 26.0, alpha(cv::TEXT, a));
+        let about = ctx.text.fit(Face::Body, &about, 19.0, max_w);
+        c.text_center(&ctx.text, Face::Body, &about, cx, about_y, 19.0, alpha(cv::SUB, a));
     }
 
+    /// Two-pass batched on-screen search keyboard (Pass 1: all shapes in one
+    /// ShapeAtlas batch, Pass 2: 1 SDF focus ring, Pass 3: all text in one
+    /// font batch) with full opaque background occlusion culling.
     fn draw_keys(ctx: &mut Ctx, c: &Canvas, k: &Keys) {
-        c.fill(0.0, 0.0, cv::W, cv::H, 0.0, alpha(cv::rgb(0x0e1015), 0.96));
-        c.fill(24.0, 22.0, 592.0, 56.0, 16.0, cv::SURFACE);
-        c.ring(50.0, 47.0, 8.0, 11.0, 0.0, 360.0, cv::SUB);
-        c.line(57.0, 54.0, 64.0, 61.0, 3.5, cv::SUB);
+        c.fill(0.0, 0.0, c.w(), c.h(), 0.0, cv::rgb(0x0e1015));
+        let (kx, kw) = c.column(740.0, 24.0);
+        let top_y = ((c.h() - 446.0) * 0.35).max(0.0);
+        let box_y = 22.0 + top_y;
         let count = if k.query.trim().is_empty() {
             t("search_hint").to_string()
         } else {
             format!("{} {}", k.found, t("results"))
         };
-        let right = c.text_right(&ctx.text, Face::Body, &count, cv::W - 42.0, 50.0, 20.0, cv::ACCENT_HI);
-        let query = ctx.text.fit_start(Face::Body, &k.query, 28.0, right - 24.0 - 80.0);
-        let w = c.text_mid(&ctx.text, Face::Body, &query, 80.0, 50.0, 28.0, cv::TEXT);
-        if (ctx.time * 2.0) as i64 % 2 == 0 {
-            c.fill(82.0 + w, 35.0, 3.0, 30.0, 1.5, cv::ACCENT);
-        }
-        let mut x = 24.0;
+        let count_w = ctx.text.measure(Face::Body, &count, 20.0);
+        let right = kx + kw - 18.0 - count_w;
+        let query = ctx.text.fit_start(Face::Body, &k.query, 28.0, right - 24.0 - (kx + 56.0));
+        let query_w = ctx.text.measure(Face::Body, &query, 28.0);
+
+        // Precompute hit chip layout.
+        let mut chips: Vec<(f32, f32, String)> = Vec::new();
+        let mut cx = kx;
         for hit in &k.hits {
             ctx.text.need(hit);
             let label = ctx.text.fit(Face::Body, hit, 18.0, 240.0);
             let w = ctx.text.measure(Face::Body, &label, 18.0) + 26.0;
-            if x + w > cv::W - 24.0 {
+            if cx + w > kx + kw {
                 break;
             }
-            c.fill(x, 98.0, w, 34.0, 17.0, cv::SURFACE_HI);
-            c.text_mid(&ctx.text, Face::Body, &label, x + 13.0, 115.0, 18.0, cv::HINT);
-            x += w + 8.0;
+            chips.push((cx, w, label));
+            cx += w + 8.0;
         }
-        let (top, h, gap) = (150.0, 56.0, 8.0);
+
+        // Precompute keyboard key geometry.
+        let (kb_top, kh, gap) = (150.0 + top_y, 56.0, 8.0);
         let weight = |key: &str| if key.len() > 1 { 1.4 } else { 1.0 };
+        let mut keys_geom: Vec<(f32, f32, f32, &'static str, bool)> = Vec::with_capacity(40);
+        let mut focus_rect = None;
         for (r, row) in KEYS.iter().enumerate() {
             let total: f32 = row.iter().map(|key| weight(key)).sum();
-            let room = cv::W - 48.0 - gap * (row.len() as f32 - 1.0);
-            let y = top + r as f32 * (h + gap);
-            let mut x = 24.0;
+            let room = kw - gap * (row.len() as f32 - 1.0);
+            let y = kb_top + r as f32 * (kh + gap);
+            let mut x = kx;
             for (col, &key) in row.iter().enumerate() {
                 let w = room * weight(key) / total;
                 let on = r == k.row && col == k.col;
-                c.fill(x, y, w, h, 12.0, if on { cv::ACCENT } else { cv::rgb(0x2b3039) });
                 if on {
-                    widgets::focus_ring(ctx, c, x, y, w, h, 12.0, 1.0);
+                    focus_rect = Some((x, y, w, kh));
                 }
-                let (label, size) = if key.len() > 1 { (t(key), 20.0) } else { (key, 24.0) };
-                c.text_center(&ctx.text, Face::Body, label, x + w / 2.0, y + h / 2.0, size, if on { cv::ON_ACCENT } else { cv::TEXT });
+                keys_geom.push((x, y, w, key, on));
                 x += w + gap;
             }
         }
+
+        // Pass 1: ALL shapes in one ShapeAtlas batch (search bar, cursor, chips, 39 keys).
+        c.fill(kx, box_y, kw, 56.0, 16.0, cv::SURFACE);
+        c.line(kx + 33.0, box_y + 32.0, kx + 40.0, box_y + 39.0, 3.5, cv::SUB);
+        if (ctx.time * 2.0) as i64 % 2 == 0 {
+            c.fill(kx + 58.0 + query_w, box_y + 13.0, 3.0, 30.0, 1.5, cv::ACCENT);
+        }
+        for &(x, w, _) in &chips {
+            c.fill(x, 98.0 + top_y, w, 34.0, 17.0, cv::SURFACE_HI);
+        }
+        for &(x, y, w, _, on) in &keys_geom {
+            c.fill(x, y, w, kh, 12.0, if on { cv::ACCENT } else { cv::rgb(0x2b3039) });
+        }
+
+        // Pass 2: SDF ring (search lens) and SDF focus ring.
+        c.ring(kx + 26.0, box_y + 25.0, 8.0, 11.0, 0.0, 360.0, cv::SUB);
+        if let Some((fx, fy, fw, fh)) = focus_rect {
+            widgets::focus_ring(ctx, c, fx, fy, fw, fh, 12.0, 1.0);
+        }
+
+        // Pass 3: ALL text labels in one font batch.
+        c.text_right(&ctx.text, Face::Body, &count, kx + kw - 18.0, box_y + 28.0, 20.0, cv::ACCENT_HI);
+        c.text_mid(&ctx.text, Face::Body, &query, kx + 56.0, box_y + 28.0, 28.0, cv::TEXT);
+        for (x, _, label) in &chips {
+            c.text_mid(&ctx.text, Face::Body, label, x + 13.0, 115.0 + top_y, 18.0, cv::HINT);
+        }
+        for &(x, y, w, key, on) in &keys_geom {
+            let (label, sz) = if key.len() > 1 { (t(key), 20.0) } else { (key, 24.0) };
+            c.text_center(&ctx.text, Face::Body, label, x + w / 2.0, y + kh / 2.0, sz, if on { cv::ON_ACCENT } else { cv::TEXT });
+        }
+
         widgets::hints(ctx, c, &[("A", t("type")), ("X", t("done")), ("B", t("delete"))]);
     }
 }
 
 impl Screen for Browse {
+    fn text_mode(&self) -> bool {
+        self.keys.is_some()
+    }
+
     fn update(&mut self, ctx: &mut Ctx) -> Nav {
         let dt = ctx.dt;
         self.age += dt;
@@ -761,14 +950,16 @@ impl Screen for Browse {
             return Nav::Stay;
         }
         if let Some(list) = &mut self.list {
+            let rows = list_rows_for(Canvas::now().h());
+            list.set_rows(rows);
             let n = self.cells.len();
             list.focus = self.focus as usize;
             list.keys(ctx, n);
             if i.pressed(Button::R) {
-                list.focus = (list.focus + LIST_ROWS).min(n.saturating_sub(1));
+                list.focus = (list.focus + rows).min(n.saturating_sub(1));
             }
             if i.pressed(Button::L) {
-                list.focus = list.focus.saturating_sub(LIST_ROWS);
+                list.focus = list.focus.saturating_sub(rows);
             }
             list.step(dt, n);
             self.focus = list.focus as i64;
@@ -815,6 +1006,12 @@ impl Screen for Browse {
     }
 
     fn draw(&mut self, ctx: &mut Ctx, c: &Canvas) {
+        // Modal occlusion culling: skip drawing the carousel/list underneath
+        // when the opaque search keyboard covers the entire screen.
+        if let Some(k) = &self.keys {
+            Self::draw_keys(ctx, c, k);
+            return;
+        }
         let crumbs = self.crumbs(ctx);
         let (main, rest) = match &self.query {
             Some(q) => (t("search").to_string(), format!("“{q}”")),
@@ -827,89 +1024,95 @@ impl Screen for Browse {
         let n = self.cells.len();
         let corner = if ctx.scan_mode.is_some() {
             Some(t("scanning").to_string())
+        } else if ctx.dl.syncing() {
+            Some(t("syncing").to_string())
         } else if n > 1 {
             Some(format!("{} / {n}", self.front() + 1))
         } else {
             None
         };
         let right = match &corner {
-            Some(s) => c.text_right(&ctx.text, Face::Body, s, cv::W - 24.0, 42.0, 20.0, cv::ACCENT_HI) - 16.0,
-            None => cv::W - 24.0,
+            Some(s) => c.text_right(&ctx.text, Face::Body, s, c.w() - 24.0, 42.0, 20.0, cv::ACCENT_HI) - 16.0,
+            None => c.w() - 24.0,
         };
         widgets::title_to(ctx, c, &main, &rest, right);
         if n == 0 {
             if ctx.root().is_none() || !ctx.online() {
                 widgets::message(ctx, c, t("offline"), t("offline_hint"));
-            } else if ctx.scan_mode.is_some() {
-                widgets::message(ctx, c, t("scanning"), "");
+            } else if ctx.scan_mode.is_some() || ctx.dl.syncing() {
+                widgets::message(ctx, c, if ctx.dl.syncing() { t("syncing") } else { t("scanning") }, "");
             } else {
                 widgets::message(ctx, c, t("empty"), t("empty_hint"));
             }
-            if self.keys.is_none() {
-                widgets::hints(ctx, c, &[("X", t("search")), ("B", t("back"))]);
-            }
+            widgets::hints(ctx, c, &[("X", t("search")), ("B", t("back"))]);
+            return;
+        }
+
+        let appear = ease_out_back(self.age / 0.4);
+        let fade = ease_out_cubic(self.age / 0.25);
+        if self.list.is_some() {
+            self.draw_list(ctx, c, fade);
         } else {
-            let appear = ease_out_back(self.age / 0.4);
-            let fade = ease_out_cubic(self.age / 0.25);
-            if self.list.is_some() {
-                self.draw_list(ctx, c, fade);
-            }
-            for (k, &(_, d)) in self.shown.iter().enumerate().filter(|_| self.list.is_none()) {
-                let Some(face) = self.faces.get(k) else { continue };
-                let (dx, scale, turn, a) = place(d);
+            let wide = c.w() > 720.0;
+            let card_x = c.w() / 2.0;
+            let card_top = ((c.h() - 155.0 - CARD_H) * 0.5).max(58.0);
+            let card_y = card_top + CARD_H / 2.0;
+            for (_, key, d) in &self.shown {
+                let Some(cached) = self.face_cache.get(key) else { continue };
+                let (dx, scale, turn, a) = place(*d, wide);
+                if a <= 0.01 {
+                    continue;
+                }
                 let near = (1.0 - d.abs()).max(0.0);
                 let s = scale * lerp(0.86, 1.0, appear);
                 let turn = turn + self.swing.value * near;
-                let (cx, cy) = (CARD_X + dx, CARD_Y);
+                let (cx, cy) = (card_x + dx, card_y);
                 // The shadow falls under the book itself, not its box.
-                if let (true, Some(Some((bx, by, bw, bh, r)))) = (near > 0.0, self.outlines.get(k)) {
+                if let (true, Some((bx, by, bw, bh, r))) = (near > 0.0, cached.outline) {
                     let (ox, oy) = ((bx - PAD - CARD_W / 2.0) * s, (by - PAD - CARD_H / 2.0) * s);
                     widgets::shadow(ctx, c, cx + ox, cy + oy, bw * s, bh * s, r * s, 12.0, 0.8 * near * fade);
                 }
                 let (w, h) = ((CARD_W + 2.0 * PAD) * s, (CARD_H + 2.0 * PAD) * s);
-                c.turned(&face.rt.texture, cx, cy, w, h, turn, alpha(cv::WHITE, a * fade), true);
+                c.turned(&cached.target.rt.texture, cx, cy, w, h, turn, alpha(cv::WHITE, a * fade), true);
             }
             let cells = std::mem::take(&mut self.cells);
             let front = &cells[self.front_of(cells.len())];
-            if self.list.is_none() {
-                Self::label(ctx, c, front, ease_out_cubic(self.since / 0.22) * fade);
-            }
-            let open = match front {
-                Cell::Folder { .. } | Cell::Settings => t("open"),
-                Cell::Remote { .. } => t("download"),
-                Cell::Pack { .. } => t("download_all"),
-                Cell::Continue(Some(_)) => t("continue"),
-                Cell::Continue(None) => t("recent"),
-                Cell::Item(e) if e.transcript => t("read_along"),
-                Cell::Item(e) if e.kind == Kind::Video => t("watch"),
-                Cell::Item(e) if e.kind == Kind::Album => t("listen"),
-                Cell::Item(_) => t("read"),
-            };
-            let mut hints = vec![("A", open)];
-            match front {
-                Cell::Item(e) if e.kind != Kind::Video && (e.kind != Kind::Album || e.transcript) => {
-                    hints.push(("Y", t("listen")))
-                }
-                Cell::Continue(Some(_)) => hints.push(("Y", t("recent"))),
-                _ => {}
-            }
-            hints.push(("X", t("search")));
-            if self.list.is_some() && n > LIST_ROWS {
-                hints.push(("L R", t("page_turn")));
-            } else if self.list.is_none() && n > JUMP as usize {
-                hints.push(("L R", t("jump")));
-            }
-            if !self.home {
-                hints.push(("B", t("back")));
-            }
+            Self::label(ctx, c, front, card_top + CARD_H, ease_out_cubic(self.since / 0.22) * fade);
             self.cells = cells;
-            if self.keys.is_none() {
-                widgets::hints(ctx, c, &hints);
+        }
+
+        let front = &self.cells[self.front_of(n)];
+        let open = match front {
+            Cell::Folder { .. } | Cell::Settings => t("open"),
+            Cell::Remote { .. } => t("download"),
+            Cell::Pack { .. } => t("download_all"),
+            Cell::Continue(Some(_)) => t("continue"),
+            Cell::Continue(None) => t("recent"),
+            Cell::Item(e) if e.transcript => t("read_along"),
+            Cell::Item(e) if e.kind == Kind::Video => t("watch"),
+            Cell::Item(e) if e.kind == Kind::Album => t("listen"),
+            Cell::Item(_) => t("read"),
+        };
+        let mut hints = vec![("A", open)];
+        match front {
+            Cell::Item(e) if e.kind != Kind::Video && (e.kind != Kind::Album || e.transcript) => {
+                hints.push(("Y", t("listen")))
             }
+            Cell::Continue(Some(_)) => hints.push(("Y", t("recent"))),
+            _ => {}
         }
-        if let Some(k) = &self.keys {
-            Self::draw_keys(ctx, c, k);
+        hints.push(("X", t("search")));
+        if let Some(list) = &self.list {
+            if n > list.rows() {
+                hints.push(("L R", t("page_turn")));
+            }
+        } else if n > JUMP as usize {
+            hints.push(("L R", t("jump")));
         }
+        if !self.home {
+            hints.push(("B", t("back")));
+        }
+        widgets::hints(ctx, c, &hints);
     }
 
     fn resume(&mut self, ctx: &mut Ctx) {
@@ -920,39 +1123,63 @@ impl Screen for Browse {
         self.refresh(ctx);
     }
 
-    /// Paints the cards near the front, each into its own picture, so each
-    /// can turn as one piece.
-    fn prepare(&mut self, ctx: &mut Ctx, scale: f32) {
-        if self.list.is_some() {
+    /// Prepares cached off-screen card faces for the visible carousel cards,
+    /// repainting a target ONLY when its content/download/ring signature changed.
+    fn prepare(&mut self, ctx: &mut Ctx, c: &Canvas) {
+        if self.list.is_some() || self.keys.is_some() {
             self.shown.clear();
             return;
         }
-        self.shown = self.visible();
-        let (w, h) = (((CARD_W + 2.0 * PAD) * scale).round() as u32, ((CARD_H + 2.0 * PAD) * scale).round() as u32);
-        let tc = Canvas::for_target(scale);
+        let wide = c.w() > 720.0;
+        self.shown = self.visible(wide);
+        let scale = c.px_scale();
+        let (w, h) = (
+            ((CARD_W + 2.0 * PAD) * scale).round().max(1.0) as u32,
+            ((CARD_H + 2.0 * PAD) * scale).round().max(1.0) as u32,
+        );
+        let tc = Canvas::for_target(CARD_W + 2.0 * PAD, CARD_H + 2.0 * PAD, scale);
+        self.cache_tick += 1;
+        let tick = self.cache_tick;
         let cells = std::mem::take(&mut self.cells);
-        self.outlines.clear();
-        for (k, &(i, d)) in self.shown.iter().enumerate() {
-            if self.faces.get(k).is_none_or(|f| f.width() != w as i32) {
-                let face = Target::new(w, h);
-                if k < self.faces.len() {
-                    self.faces[k] = face;
-                } else {
-                    self.faces.push(face);
-                }
-            }
+        for &(i, ref key, d) in &self.shown {
             let ring = (1.0 - d.abs() * 2.5).clamp(0.0, 1.0);
+            // Quantize ring to 32 steps so micro spring tails don't trigger repaints.
+            let ring_q = (ring * 32.0).round() as u8;
             let cell = &cells[i];
-            let mut outline = None;
-            self.faces[k].paint(cv::CLEAR, || {
-                outline = Self::card(ctx, &tc, cell, PAD, PAD);
-                if let (true, Some((bx, by, bw, bh, r))) = (ring > 0.0, outline) {
-                    widgets::focus_ring(ctx, &tc, bx, by, bw, bh, r, ring);
+            let sig = Self::face_signature(ctx, cell, w, h, ring_q);
+            let needs_paint = match self.face_cache.get_mut(key) {
+                Some(entry) if entry.sig == sig && entry.target.width() == w as i32 && entry.target.height() == h as i32 => {
+                    entry.used = tick;
+                    false
                 }
-            });
-            self.outlines.push(outline);
+                _ => true,
+            };
+            if needs_paint {
+                let mut target = match self.face_cache.remove(key) {
+                    Some(old) if old.target.width() == w as i32 && old.target.height() == h as i32 => old.target,
+                    _ => Target::new(w, h),
+                };
+                let mut outline = None;
+                let ring_v = ring_q as f32 / 32.0;
+                target.paint(cv::CLEAR, || {
+                    outline = Self::card(ctx, &tc, cell, PAD, PAD);
+                    if let (true, Some((bx, by, bw, bh, r))) = (ring_v > 0.0, outline) {
+                        widgets::focus_ring(ctx, &tc, bx, by, bw, bh, r, ring_v);
+                    }
+                });
+                self.face_cache.insert(key.clone(), CachedFace { target, sig, outline, used: tick });
+            }
         }
         self.cells = cells;
+        if self.face_cache.len() > FACE_CACHE_MAX {
+            let mut order: Vec<(String, u64)> =
+                self.face_cache.iter().filter(|(_, v)| v.used < tick).map(|(k, v)| (k.clone(), v.used)).collect();
+            order.sort_by_key(|&(_, u)| u);
+            let drop_count = self.face_cache.len().saturating_sub(FACE_CACHE_MAX);
+            for (k, _) in order.into_iter().take(drop_count) {
+                self.face_cache.remove(&k);
+            }
+        }
     }
 }
 
@@ -961,16 +1188,17 @@ impl Browse {
     /// downloaded yet, else `title` on a plain card.
     fn album_cover(ctx: &mut Ctx, c: &Canvas, album: &str, title: &str, x: f32, y: f32) -> Outline {
         let root = ctx.root().unwrap_or_default();
+        let tint = widgets::tint(album);
         let own = ctx.index.folder_cover(album).map(|(dir, f)| (dir.to_string(), f.clone()));
         let at = own.as_ref().map_or(album, |(dir, _)| dir.as_str());
-        match ctx.covers.folder(at, own.as_ref().map(|(_, f)| f), &[], &root, &ctx.renderer) {
+        match ctx.covers.folder(at, own.as_ref().map(|(_, f)| f), &[], tint, &root, &ctx.renderer) {
             Look::Picture(tex) => {
                 let (bx, by, w, h) = Self::stand(c, &tex, ctx.covers.size(&tex), x, y);
                 Some((bx, by, w, h, BOOK_RADIUS))
             }
             Look::Waiting => None,
             Look::Plain => {
-                let tex = ctx.covers.plain(widgets::tint(album));
+                let tex = ctx.covers.plain(tint);
                 c.texture(&tex, x, y, CARD_W, CARD_H, cv::WHITE);
                 Self::words(ctx, c, title, x, y);
                 Some((x, y, CARD_W, CARD_H, CARD_RADIUS))
@@ -992,12 +1220,13 @@ impl Browse {
     }
 
     /// The folder's cover on the left, with its title and how much is in
-    /// it, and its items as a list on the right.
+    /// it, and its items as a list on the right (batched shapes + text).
     fn draw_list(&self, ctx: &mut Ctx, c: &Canvas, fade: f32) {
         let Some(list) = &self.list else { return };
         let here = self.path.join("/");
         let title = ctx.index.dir_title(&here, code());
-        let (cx, cy) = LIST_COVER;
+        let (frame_x, frame_w) = c.column(960.0, 22.0);
+        let (cx, cy) = (frame_x, 68.0);
         Self::album_cover(ctx, c, &here, &title, cx, cy);
         let episodes = self.cells.iter().filter(|c| !matches!(c, Cell::Pack { .. })).count();
         let missing = self.cells.iter().filter(|c| matches!(c, Cell::Remote { .. })).count();
@@ -1024,28 +1253,27 @@ impl Browse {
         c.text_center(&ctx.text, Face::Body, &about, mid, ly + 2.0, 18.0, alpha(cv::SUB, fade));
 
         let n = self.cells.len();
-        let (x, w, h) = (LIST_X, cv::W - 16.0 - LIST_X, LIST_ROW - 8.0);
-        c.clip(0.0, LIST_TOP - 6.0, cv::W, 426.0 - LIST_TOP);
+        let has_scroll = n > list.rows();
+        let x = cx + CARD_W + 22.0;
+        let w = (frame_x + frame_w - x - if has_scroll { 12.0 } else { 0.0 }).max(240.0);
+        let h = LIST_ROW - 8.0;
+        let clip_h = (c.h() - LIST_TOP - 54.0).max(LIST_ROW);
+        c.clip(x - 8.0, LIST_TOP - 6.0, w + 24.0, clip_h + 6.0);
+
+        let vis = list.visible(n);
+        let start = vis.start;
         let hy = list.bar_y(LIST_TOP, LIST_ROW);
+
+        // Pass 1: all row card fills + badges/icons in one ShapeAtlas batch.
         c.fill(x, hy, w, h, 16.0, alpha(cv::SURFACE_HI, 0.92 * fade));
-        widgets::focus_ring(ctx, c, x, hy, w, h, 16.0, fade);
-        let start = list.visible(n).start;
-        for k in list.visible(n) {
+        let mut row_texts: Vec<(f32, f32, f32, String, String, raylib_sys::Color, f32)> = Vec::new();
+        for k in vis {
             let shown = ease_out_cubic((self.age - 0.04 * (k - start) as f32) / 0.35) * fade;
             let y = list.y(k, LIST_TOP, LIST_ROW);
             let dx = (1.0 - shown) * 40.0;
             if k != list.focus {
                 c.fill(x + dx, y, w, h, 16.0, alpha(cv::SURFACE, 0.55 * shown));
             }
-            let (name, about, color, dim) = Self::row(ctx, &self.cells[k]);
-            ctx.text.need(&name);
-            ctx.text.need(&about);
-            let room = w - 18.0 - 56.0;
-            let a = shown * if dim { 0.62 } else { 1.0 };
-            let name = ctx.text.fit(Face::Bold, &name, 22.0, room);
-            c.text_mid(&ctx.text, Face::Bold, &name, x + 18.0 + dx, y + 19.0, 22.0, alpha(cv::TEXT, a));
-            let about = ctx.text.fit(Face::Body, &about, 17.0, room);
-            c.text_mid(&ctx.text, Face::Body, &about, x + 18.0 + dx, y + 41.0, 17.0, alpha(color, shown));
             let (bx, by) = (x + w - 30.0 + dx, y + h / 2.0);
             match &self.cells[k] {
                 Cell::Remote { album, episode } => {
@@ -1056,8 +1284,28 @@ impl Browse {
                 Cell::Item(e) => widgets::kind_icon(c, e.kind, bx, by, 26.0, alpha(cv::FAINT, shown)),
                 _ => {}
             }
+            let (name, about, color, dim) = Self::row(ctx, &self.cells[k]);
+            ctx.text.need(&name);
+            ctx.text.need(&about);
+            let room = w - 18.0 - 56.0;
+            let a = shown * if dim { 0.62 } else { 1.0 };
+            let name = ctx.text.fit(Face::Bold, &name, 22.0, room);
+            let about = ctx.text.fit(Face::Body, &about, 17.0, room);
+            row_texts.push((x + 18.0 + dx, y, a, name, about, color, shown));
+        }
+
+        // Pass 2: SDF focus ring.
+        widgets::focus_ring(ctx, c, x, hy, w, h, 16.0, fade);
+
+        // Pass 3: all row text in one font batch.
+        for (tx, y, a, name, about, color, shown) in &row_texts {
+            c.text_mid(&ctx.text, Face::Bold, name, *tx, y + 19.0, 22.0, alpha(cv::TEXT, *a));
+            c.text_mid(&ctx.text, Face::Body, about, *tx, y + 41.0, 17.0, alpha(*color, *shown));
         }
         c.unclip();
+        if has_scroll {
+            widgets::scrollbar(c, x + w + 8.0, LIST_TOP, clip_h - 4.0, list.scroll_pos(), list.rows(), n, fade);
+        }
     }
 
     /// A list row's name, the line under it and its colour, and whether

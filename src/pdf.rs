@@ -4,14 +4,45 @@
 
 use libloading::Library;
 use std::ffi::{c_char, c_int, c_ulong, c_void, CString};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
 type Ptr = *mut c_void;
 
+#[repr(C)]
+struct FileAccess {
+    file_len: c_ulong,
+    get_block: unsafe extern "C" fn(param: *mut c_void, position: c_ulong, buf: *mut u8, size: c_ulong) -> c_int,
+    param: *mut c_void,
+}
+
+unsafe extern "C" fn read_pdf_block(param: *mut c_void, position: c_ulong, buf: *mut u8, size: c_ulong) -> c_int {
+    if param.is_null() || buf.is_null() {
+        return 0;
+    }
+    let file = &mut *(param as *mut File);
+    if file.seek(SeekFrom::Start(position as u64)).is_err() {
+        return 0;
+    }
+    let dst = std::slice::from_raw_parts_mut(buf, size as usize);
+    let mut read_total = 0;
+    while read_total < dst.len() {
+        match file.read(&mut dst[read_total..]) {
+            Ok(0) => break,
+            Ok(n) => read_total += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return 0,
+        }
+    }
+    c_int::from(read_total == dst.len())
+}
+
 struct Api {
     _lib: Library,
     load_document: unsafe extern "C" fn(*const c_char, *const c_char) -> Ptr,
+    load_custom_document: Option<unsafe extern "C" fn(*mut FileAccess, *const c_char) -> Ptr>,
     close_document: unsafe extern "C" fn(Ptr),
     last_error: unsafe extern "C" fn() -> c_ulong,
     page_count: unsafe extern "C" fn(Ptr) -> c_int,
@@ -54,6 +85,8 @@ pub fn candidates() -> Vec<PathBuf> {
         out.push(PathBuf::from(dir).join("lib").join(library_name()));
     }
     out.push(PathBuf::from("vendor/pdfium/lib").join(library_name()));
+    #[cfg(windows)]
+    out.push(PathBuf::from("vendor/pdfium/bin").join(library_name()));
     out
 }
 
@@ -70,6 +103,7 @@ impl Api {
             init();
             Ok(Api {
                 load_document: find(&lib, "FPDF_LoadDocument")?,
+                load_custom_document: find(&lib, "FPDF_LoadCustomDocument").ok(),
                 close_document: find(&lib, "FPDF_CloseDocument")?,
                 last_error: find(&lib, "FPDF_GetLastError")?,
                 page_count: find(&lib, "FPDF_GetPageCount")?,
@@ -133,27 +167,58 @@ pub fn fitted(w: f32, h: f32, bw: u32, bh: u32, fit: Fit) -> (u32, u32) {
     (((w * scale).round() as u32).clamp(1, 4096), ((h * scale).round() as u32).clamp(1, 8192))
 }
 
+struct OpenDoc {
+    path: PathBuf,
+    doc: Ptr,
+    // Kept alive until after `FPDF_CloseDocument` when opened via `FPDF_LoadCustomDocument`.
+    _access: Option<(Box<FileAccess>, Box<File>)>,
+}
+
 struct Worker {
     api: Api,
-    doc: Option<(PathBuf, Ptr)>,
+    doc: Option<OpenDoc>,
 }
 
 impl Worker {
+    fn close(&mut self) {
+        if let Some(open) = self.doc.take() {
+            unsafe { (self.api.close_document)(open.doc) };
+            drop(open._access);
+        }
+    }
+
     fn document(&mut self, path: &Path) -> Result<Ptr, String> {
-        if let Some((open, doc)) = &self.doc {
-            if open == path {
-                return Ok(*doc);
+        if let Some(open) = &self.doc {
+            if open.path == path {
+                return Ok(open.doc);
             }
         }
-        if let Some((_, doc)) = self.doc.take() {
-            unsafe { (self.api.close_document)(doc) };
+        self.close();
+        if let Some(load_custom) = self.api.load_custom_document {
+            let file = File::open(path).map_err(|e| e.to_string())?;
+            let len = file.metadata().map_err(|e| e.to_string())?.len();
+            if len <= c_ulong::MAX as u64 {
+                let file_len = len as c_ulong;
+                let mut boxed_file = Box::new(file);
+                let mut access = Box::new(FileAccess {
+                    file_len,
+                    get_block: read_pdf_block,
+                    param: (&mut *boxed_file as *mut File).cast(),
+                });
+                let doc = unsafe { load_custom(&mut *access, std::ptr::null()) };
+                if doc.is_null() {
+                    return Err(format!("PDFium error {}", unsafe { (self.api.last_error)() }));
+                }
+                self.doc = Some(OpenDoc { path: path.to_path_buf(), doc, _access: Some((access, boxed_file)) });
+                return Ok(doc);
+            }
         }
         let c = CString::new(path.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
         let doc = unsafe { (self.api.load_document)(c.as_ptr(), std::ptr::null()) };
         if doc.is_null() {
             return Err(format!("PDFium error {}", unsafe { (self.api.last_error)() }));
         }
-        self.doc = Some((path.to_path_buf(), doc));
+        self.doc = Some(OpenDoc { path: path.to_path_buf(), doc, _access: None });
         Ok(doc)
     }
 
@@ -243,9 +308,7 @@ impl Renderer {
                     break;
                 }
             }
-            if let Some((_, doc)) = worker.doc.take() {
-                unsafe { (worker.api.close_document)(doc) };
-            }
+            worker.close();
         });
         let error = ready_rx.recv().unwrap_or(Some("PDFium did not start".into()));
         Renderer { requests, replies, error }

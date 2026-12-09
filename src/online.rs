@@ -212,7 +212,8 @@ fn download(url: &str, size: u64, sha256: &str, dest: &Path, progress: &dyn Fn(S
     let tmp = dest.with_file_name(format!(".{name}.part"));
     let mut from = open(url)?;
     let _ = fs::remove_file(&tmp);
-    let result = copy_checked(&mut from, &tmp, size, sha256, progress).and_then(|()| fs::rename(&tmp, dest).map_err(broken));
+    let result =
+        copy_checked(&mut from, &tmp, size, sha256, progress).and_then(|()| crate::replace_file(&tmp, dest).map_err(broken));
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -226,7 +227,7 @@ fn write_if_changed(path: &Path, text: &str) -> Result<()> {
     let tmp = path.with_extension("json.part");
     let _ = fs::remove_file(&tmp);
     fs::File::create_new(&tmp).and_then(|mut file| file.write_all(text.as_bytes())).map_err(broken)?;
-    std::fs::rename(tmp, path).map_err(broken)
+    crate::replace_file(&tmp, path).map_err(broken)
 }
 
 /// Syncs the catalogue at `url` into the library folder `root`, creating
@@ -445,7 +446,24 @@ pub fn free_space(path: &Path) -> Option<u64> {
     (unsafe { libc::statvfs(c.as_ptr(), &mut s) } == 0).then(|| s.f_bavail as u64 * s.f_frsize as u64)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub fn free_space(path: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    extern "system" {
+        fn GetDiskFreeSpaceExW(
+            dir: *const u16,
+            free_avail: *mut u64,
+            total: *mut u64,
+            total_free: *mut u64,
+        ) -> i32;
+    }
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let mut avail = 0u64;
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, std::ptr::null_mut(), std::ptr::null_mut()) };
+    (ok != 0).then_some(avail)
+}
+
+#[cfg(all(not(unix), not(windows)))]
 pub fn free_space(_path: &Path) -> Option<u64> {
     None
 }
@@ -691,7 +709,7 @@ mod tests {
             ]
         });
         std::fs::write(dir.join("pocket-dir.json"), catalog.to_string()).unwrap();
-        format!("file://{}", dir.join("pocket-dir.json").display())
+        format!("file://{}", dir.join("pocket-dir.json").to_string_lossy().replace('\\', "/"))
     }
 
     #[test]

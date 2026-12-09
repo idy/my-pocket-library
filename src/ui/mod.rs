@@ -10,6 +10,7 @@ pub mod lock;
 pub mod options;
 pub mod picker;
 pub mod playback;
+pub mod profile;
 pub mod reader;
 pub mod recent;
 pub mod session;

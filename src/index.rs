@@ -184,7 +184,7 @@ impl Index {
             }
             out.into_inner().map_err(|e| e.into_error())?.sync_all()?;
         }
-        std::fs::rename(tmp, save.join(FILE))
+        crate::replace_file(&tmp, &save.join(FILE))
     }
 
     pub fn present(&self) -> impl Iterator<Item = &Entry> {
