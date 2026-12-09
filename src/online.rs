@@ -709,7 +709,7 @@ mod tests {
             ]
         });
         std::fs::write(dir.join("pocket-dir.json"), catalog.to_string()).unwrap();
-        format!("file://{}", dir.join("pocket-dir.json").display())
+        format!("file://{}", dir.join("pocket-dir.json").to_string_lossy().replace('\\', "/"))
     }
 
     #[test]

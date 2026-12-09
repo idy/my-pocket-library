@@ -88,15 +88,16 @@ mod tests {
     fn keeps_the_chosen_folder_and_timers() {
         let save = std::env::temp_dir().join(format!("shelf-settings-{}", std::process::id()));
         assert_eq!(Settings::load(&save), Settings::default());
+        let books = save.join("English books ");
         let chosen = Settings {
-            folder: Folder::Path("/media/tf2/English books ".into()),
+            folder: Folder::Path(books.clone()),
             lock_after: 10,
             bedtime: 30,
             catalog: Some("http://127.0.0.1:8765/pocket-dir.json".into()),
         };
         chosen.store(&save).unwrap();
         assert_eq!(Settings::load(&save), chosen);
-        assert_eq!(chosen.root(None), Some(PathBuf::from("/media/tf2/English books ")));
+        assert_eq!(chosen.root(None), Some(books));
         let card = Settings::default();
         card.store(&save).unwrap();
         assert_eq!(Settings::load(&save).folder, Folder::Tf2);
