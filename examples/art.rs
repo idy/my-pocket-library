@@ -1,5 +1,6 @@
-//! Draws the Store art: `store/icon.png` (1024×1024) and `store/cover.png`
-//! (1920×1080), a shelf of books with a play button, in My Pocket Library's colours.
+//! Draws the Store art: `store/icon.png` (1024×1024), `store/cover.png`
+//! (1920×1080), and the seamless cartridge shell tile `store/pattern.png`
+//! (512×512) in My Pocket Library's colours.
 //!
 //!     cargo run --example art
 
@@ -10,24 +11,46 @@ const fn rgb(hex: u32) -> Color {
     Color { r: (hex >> 16) as u8, g: (hex >> 8) as u8, b: hex as u8, a: 255 }
 }
 
+const fn rgba(hex: u32, a: u8) -> Color {
+    Color { r: (hex >> 16) as u8, g: (hex >> 8) as u8, b: hex as u8, a }
+}
+
 const SKY_TOP: Color = rgb(0x3a8ee6);
 const SKY_BOTTOM: Color = rgb(0x1f5aa8);
 const WOOD: Color = rgb(0xe9a45c);
+const WOOD_HI: Color = rgb(0xf4bc7a);
 const WOOD_DARK: Color = rgb(0xb8743a);
 const PLAY: Color = rgb(0xffd15c);
+const PLAY_SHADOW: Color = rgba(0x122645, 70);
 const INK: Color = rgb(0x1b2a44);
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Rectangle {
     Rectangle { x, y, width: w, height: h }
 }
 
+/// Draws a book resting on `base`, optionally leaning by `tilt` degrees about
+/// its bottom-centre pivot, with decorative bands properly aligned along its
+/// tilted spine.
 unsafe fn book(x: f32, base: f32, w: f32, h: f32, color: Color, band: Color, tilt: f32) {
-    let r = rect(x + w / 2.0, base, w, h);
+    let pivot_x = x + w / 2.0;
+    let r = rect(pivot_x, base, w, h);
     ffi::DrawRectanglePro(r, Vector2 { x: w / 2.0, y: h }, tilt, color);
-    let bands = [0.18, 0.74];
-    for b in bands {
-        let br = rect(x + w / 2.0, base - h * b, w * 0.9, h * 0.06);
-        ffi::DrawRectanglePro(br, Vector2 { x: w * 0.45, y: 0.0 }, tilt, band);
+    // Subtle light sheen along the left edge of each spine.
+    let sheen = Color { r: 255, g: 255, b: 255, a: 26 };
+    let (sin_t, cos_t) = tilt.to_radians().sin_cos();
+    let sheen_w = w * 0.14;
+    let dx_left = -w * 0.5 + sheen_w * 0.5;
+    let sr = rect(pivot_x + dx_left * cos_t, base + dx_left * sin_t, sheen_w, h);
+    ffi::DrawRectanglePro(sr, Vector2 { x: sheen_w / 2.0, y: h }, tilt, sheen);
+
+    // Decorative bands positioned along the rotated spine axis.
+    let band_h = h * 0.065;
+    for frac in [0.18, 0.74] {
+        let dist_up = h * frac;
+        let bx = pivot_x + dist_up * sin_t;
+        let by = base - dist_up * cos_t;
+        let br = rect(bx, by, w * 0.88, band_h);
+        ffi::DrawRectanglePro(br, Vector2 { x: w * 0.44, y: band_h * 0.5 }, tilt, band);
     }
 }
 
@@ -35,6 +58,8 @@ unsafe fn book(x: f32, base: f32, w: f32, h: f32, color: Color, band: Color, til
 unsafe fn scene(ox: f32, oy: f32, size: f32) {
     let s = size / 1024.0;
     let base = oy + 720.0 * s;
+    // Soft ambient shadow behind the shelf.
+    ffi::DrawRectangleRounded(rect(ox + 100.0 * s, base + 74.0 * s, 824.0 * s, 32.0 * s), 0.5, 8, rgba(0x0c2448, 70));
     let books = [
         (150.0, 150.0, 430.0, rgb(0xff7a59), rgb(0xffb199), 0.0),
         (318.0, 120.0, 360.0, rgb(0x4fc08d), rgb(0x9fe0c0), 0.0),
@@ -45,15 +70,86 @@ unsafe fn scene(ox: f32, oy: f32, size: f32) {
         book(ox + x * s, base, w * s, h * s, color, band, tilt);
     }
     ffi::DrawRectangleRounded(rect(ox + 90.0 * s, base, 844.0 * s, 56.0 * s), 0.4, 8, WOOD);
+    ffi::DrawRectangleRounded(rect(ox + 102.0 * s, base + 4.0 * s, 820.0 * s, 12.0 * s), 0.5, 8, WOOD_HI);
     ffi::DrawRectangleRec(rect(ox + 120.0 * s, base + 56.0 * s, 784.0 * s, 26.0 * s), WOOD_DARK);
     let c = Vector2 { x: ox + 742.0 * s, y: oy + 290.0 * s };
+    ffi::DrawCircleV(Vector2 { x: c.x, y: c.y + 12.0 * s }, 152.0 * s, PLAY_SHADOW);
     ffi::DrawCircleV(c, 150.0 * s, PLAY);
     ffi::DrawTriangle(
-        Vector2 { x: c.x - 48.0 * s, y: c.y - 70.0 * s },
-        Vector2 { x: c.x - 48.0 * s, y: c.y + 70.0 * s },
-        Vector2 { x: c.x + 72.0 * s, y: c.y },
+        Vector2 { x: c.x - 44.0 * s, y: c.y - 68.0 * s },
+        Vector2 { x: c.x - 44.0 * s, y: c.y + 68.0 * s },
+        Vector2 { x: c.x + 74.0 * s, y: c.y },
         INK,
     );
+}
+
+/// Draws a minimal open-book motif centred at (cx, cy), wrapping seamlessly if
+/// near tile edges.
+unsafe fn motif_book(cx: f32, cy: f32, s: f32, color: Color) {
+    let thick = (4.5 * s).max(2.0);
+    // Left and right open pages as clean rounded outlines.
+    let pw = 34.0 * s;
+    let ph = 42.0 * s;
+    ffi::DrawRectangleRoundedLinesEx(rect(cx - pw - 2.0 * s, cy - ph * 0.5, pw, ph), 0.22, 6, thick, color);
+    ffi::DrawRectangleRoundedLinesEx(rect(cx + 2.0 * s, cy - ph * 0.5, pw, ph), 0.22, 6, thick, color);
+    // Two subtle text lines on each page.
+    for row in [-0.16, 0.14] {
+        let y = cy + ph * row;
+        ffi::DrawLineEx(
+            Vector2 { x: cx - pw + 6.0 * s, y },
+            Vector2 { x: cx - 8.0 * s, y },
+            thick * 0.75,
+            color,
+        );
+        ffi::DrawLineEx(
+            Vector2 { x: cx + 8.0 * s, y },
+            Vector2 { x: cx + pw - 6.0 * s, y },
+            thick * 0.75,
+            color,
+        );
+    }
+}
+
+/// Draws a minimal sound-wave / audio-read-along motif centred at (cx, cy).
+unsafe fn motif_note(cx: f32, cy: f32, s: f32, color: Color) {
+    let r = 10.0 * s;
+    let t = (4.5 * s).max(2.0);
+    let p1 = Vector2 { x: cx - 14.0 * s, y: cy + 16.0 * s };
+    let p2 = Vector2 { x: cx + 14.0 * s, y: cy + 10.0 * s };
+    ffi::DrawCircleV(p1, r, color);
+    ffi::DrawCircleV(p2, r, color);
+    let top1 = Vector2 { x: p1.x + r - t * 0.5, y: cy - 22.0 * s };
+    let top2 = Vector2 { x: p2.x + r - t * 0.5, y: cy - 28.0 * s };
+    ffi::DrawLineEx(Vector2 { x: top1.x, y: p1.y }, top1, t, color);
+    ffi::DrawLineEx(Vector2 { x: top2.x, y: p2.y }, top2, t, color);
+    ffi::DrawLineEx(top1, top2, t * 1.4, color);
+}
+
+/// Draws a small four-point reading sparkle at (cx, cy).
+unsafe fn motif_spark(cx: f32, cy: f32, s: f32, color: Color) {
+    let len = 13.0 * s;
+    let t = (4.0 * s).max(2.0);
+    ffi::DrawLineEx(Vector2 { x: cx - len, y: cy }, Vector2 { x: cx + len, y: cy }, t, color);
+    ffi::DrawLineEx(Vector2 { x: cx, y: cy - len }, Vector2 { x: cx, y: cy + len }, t, color);
+}
+
+/// Generates a seamless 512×512 transparent pattern tile for the Store
+/// cartridge shell and listing header (repeats at 128px / 256px CSS).
+unsafe fn draw_pattern(target: ffi::RenderTexture2D) {
+    ffi::BeginTextureMode(target);
+    ffi::ClearBackground(Color { r: 0, g: 0, b: 0, a: 0 });
+    ffi::rlSetBlendFactorsSeparate(0x0302, 0x0303, 1, 0x0303, 0x8006, 0x8006);
+    ffi::BeginBlendMode(ffi::BlendMode::BLEND_CUSTOM_SEPARATE as i32);
+    // Faint white linework (~10% alpha) that reads cleanly over #2F7DD1
+    // without competing with the title or icon.
+    let soft = rgba(0xffffff, 26);
+    let accent = rgba(0xffd15c, 34);
+    motif_book(128.0, 128.0, 1.35, soft);
+    motif_note(384.0, 384.0, 1.35, soft);
+    motif_spark(384.0, 128.0, 1.15, accent);
+    motif_spark(128.0, 384.0, 1.15, accent);
+    ffi::EndBlendMode();
+    ffi::EndTextureMode();
 }
 
 unsafe fn export(target: ffi::RenderTexture2D, path: &str) {
@@ -69,6 +165,13 @@ fn main() {
     unsafe {
         ffi::SetTraceLogLevel(ffi::TraceLogLevel::LOG_WARNING as i32);
         ffi::SetConfigFlags(ffi::ConfigFlags::FLAG_WINDOW_HIDDEN as u32 | ffi::ConfigFlags::FLAG_MSAA_4X_HINT as u32);
+        #[cfg(target_os = "macos")]
+        {
+            unsafe extern "C" {
+                fn glfwInitHint(hint: i32, value: i32);
+            }
+            glfwInitHint(0x0005_1002, 0);
+        }
         let title = CString::new("art").unwrap();
         ffi::InitWindow(320, 240, title.as_ptr());
 
@@ -79,13 +182,20 @@ fn main() {
         ffi::EndTextureMode();
         export(icon, "store/icon.png");
 
+        let pattern = ffi::LoadRenderTexture(512, 512);
+        draw_pattern(pattern);
+        export(pattern, "store/pattern.png");
+
         let cover = ffi::LoadRenderTexture(1920, 1080);
         ffi::BeginTextureMode(cover);
         ffi::DrawRectangleGradientV(0, 0, 1920, 1080, SKY_TOP, SKY_BOTTOM);
-        for i in 0..14 {
-            let x = (i * 151 % 1920) as f32;
-            let y = (60 + i * 97 % 420) as f32;
-            ffi::DrawCircleV(Vector2 { x, y }, 4.0 + (i % 3) as f32 * 3.0, Color { a: 70, ..rgb(0xffffff) });
+        // Subtle tiled motif across the cover sky for cohesive brand identity.
+        for ty in 0..3 {
+            for tx in 0..5 {
+                let src = rect(0.0, 0.0, 512.0, -512.0);
+                let dst = rect(tx as f32 * 420.0 - 40.0, ty as f32 * 420.0 - 40.0, 420.0, 420.0);
+                ffi::DrawTexturePro(pattern.texture, src, dst, Vector2 { x: 0.0, y: 0.0 }, 0.0, rgba(0xffffff, 140));
+            }
         }
         scene(860.0, 40.0, 1000.0);
         let bold = CString::new("assets/fonts/SpaceGrotesk-Bold.ttf").unwrap();
@@ -116,6 +226,12 @@ fn main() {
         ffi::DrawTextEx(cjk_font, zh.as_ptr(), Vector2 { x: 146.0, y: y + gap }, zh_size, 8.0, PLAY);
         ffi::EndTextureMode();
         export(cover, "store/cover.png");
+
+        ffi::UnloadFont(title_font);
+        ffi::UnloadFont(cjk_font);
+        ffi::UnloadRenderTexture(icon);
+        ffi::UnloadRenderTexture(pattern);
+        ffi::UnloadRenderTexture(cover);
         ffi::CloseWindow();
     }
 }

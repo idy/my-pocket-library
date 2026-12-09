@@ -58,8 +58,6 @@ pub fn speed_label(rate: f64) -> String {
 
 /// The cover's place and size, 3:4 as covers are.
 const COVER: (f32, f32, f32, f32) = (24.0, 24.0, 222.0, 296.0);
-/// The left of the queue, and how many of its rows show.
-const LIST_X: f32 = 256.0;
 const ROWS: usize = 6;
 
 pub struct Playback {
@@ -332,6 +330,11 @@ impl Screen for Playback {
         self.beat.step(ctx.dt);
         let time = ctx.time as f32;
 
+        let (frame_x, frame_w) = c.column(960.0, 24.0);
+        let cover_x = frame_x;
+        let cover_y = 24.0;
+        let list_x = cover_x + COVER.2 + 10.0;
+
         // The cover stands still on the left; while paused a pause mark
         // lies over it.
         let root = ctx.root().unwrap_or_default();
@@ -341,9 +344,9 @@ impl Screen for Playback {
         let (cx, cy, cw, ch, r) = match look {
             Look::Picture(tex) => {
                 let (w, h) = ctx.covers.size(&tex);
-                (COVER.0 + (COVER.2 - w) / 2.0, COVER.1, w, h, BOOK_RADIUS)
+                (cover_x + (COVER.2 - w) / 2.0, cover_y, w, h, BOOK_RADIUS)
             }
-            _ => (COVER.0, COVER.1, COVER.2, COVER.3, 18.0),
+            _ => (cover_x, cover_y, COVER.2, COVER.3, 18.0),
         };
         let (mx, my) = (cx + cw / 2.0, cy + ch / 2.0);
         let a = ease_out_cubic(self.age / 0.3);
@@ -364,30 +367,27 @@ impl Screen for Playback {
             widgets::play_icon(c, mx, my, 30.0, true, alpha(cv::WHITE, paused));
         }
 
-        // Where it is: a ring right of the cover, the time played inside.
+        // Where it is: a smooth antialiased SDF ring right of the cover, the time played inside.
         let frac = dur.map_or(0.0, |d| (sec / d).clamp(0.0, 1.0) as f32);
-        let (rx, ry, outer, inner) = (LIST_X + 64.0, 76.0, 54.0, 45.0);
+        let (rx, ry, outer, inner) = (list_x + 64.0, 76.0, 54.0, 45.0);
         c.ring(rx, ry, inner, outer, 0.0, 360.0, alpha(cv::WHITE, 0.12));
         let arc = alpha(cv::ACCENT, if playing { 1.0 } else { 0.5 });
         if frac > 0.0 {
             let end = -90.0 + 360.0 * frac;
-            c.ring(rx, ry, inner, outer, -90.0, end, arc);
-            let mid = (inner + outer) / 2.0;
-            for deg in [-90.0f32, end] {
-                let (s, k) = deg.to_radians().sin_cos();
-                c.circle(rx + mid * k, ry + mid * s, (outer - inner) / 2.0, arc);
-            }
+            c.ring_capped(rx, ry, inner, outer, -90.0, end, arc);
         }
         c.text_center(&ctx.text, Face::Bold, &clock(sec), rx, ry - 6.0, 24.0, cv::TEXT);
         let total = dur.map_or("--:--".into(), clock);
         c.text_center(&ctx.text, Face::Body, &format!("/ {total}"), rx, ry + 20.0, 16.0, cv::SUB);
 
+        let right_edge = frame_x + frame_w;
         let x = rx + outer + 16.0;
+        let info_w = (right_edge - x).max(80.0);
         ctx.text.need(&self.entry.title);
-        let title = ctx.text.fit(Face::Title, &self.entry.title, 24.0, cv::W - 24.0 - x);
+        let title = ctx.text.fit(Face::Title, &self.entry.title, 24.0, info_w);
         c.text_mid(&ctx.text, Face::Title, &title, x, 46.0, 24.0, cv::TEXT);
         ctx.text.need(&item.title);
-        let now = ctx.text.fit(Face::Body, &item.title, 20.0, cv::W - 24.0 - x);
+        let now = ctx.text.fit(Face::Body, &item.title, 20.0, info_w);
         c.text_mid(&ctx.text, Face::Body, &now, x, 78.0, 20.0, cv::ACCENT_HI);
         let mut extras = vec![format!("{} / {}", self.current + 1, self.queue.len()), speed_label(self.rate)];
         if self.repeat {
@@ -396,37 +396,52 @@ impl Screen for Playback {
         if let Some(left) = self.bedtime {
             extras.push(format!("{} {}", t("bedtime"), clock(left)));
         }
-        let extras = ctx.text.fit(Face::Body, &extras.join(" · "), 17.0, cv::W - 24.0 - x);
+        let extras = ctx.text.fit(Face::Body, &extras.join(" · "), 17.0, info_w);
         c.text_mid(&ctx.text, Face::Body, &extras, x, 106.0, 17.0, cv::SUB);
 
-        // The queue, below the ring.
+        // The queue, below the ring (batched shapes then text).
         let n = self.queue.len();
+        let (top, row) = (150.0, 44.0);
+        let vis_rows = (((c.h() - top - 58.0) / row).floor() as usize).max(4);
+        self.rows.set_rows(vis_rows);
         self.rows.focus = self.focus;
         self.rows.step(ctx.dt, n);
-        let (lw, top, row) = (cv::W - 16.0 - LIST_X, 150.0, 44.0);
-        c.clip(LIST_X - 6.0, top - 4.0, lw + 12.0, ROWS as f32 * row + 6.0);
+        let has_scroll = n > vis_rows;
+        let lw = (right_edge - list_x - if has_scroll { 12.0 } else { 0.0 }).max(180.0);
+        let clip_h = vis_rows as f32 * row + 6.0;
+        c.clip(list_x - 6.0, top - 4.0, lw + 12.0, clip_h);
         let hy = self.rows.bar_y(top, row);
-        c.fill(LIST_X, hy, lw, row - 6.0, 14.0, alpha(cv::SURFACE_HI, 0.92));
-        widgets::focus_ring(ctx, c, LIST_X, hy, lw, row - 6.0, 14.0, 1.0);
-        for k in self.rows.visible(n) {
-            let q = &self.queue[k];
-            let y = self.rows.y(k, top, row);
-            let ry = y + (row - 6.0) / 2.0;
-            let current = k == self.current;
-            if current && playing {
+        // Pass 1: highlight fill + animated equalizer bars.
+        c.fill(list_x, hy, lw, row - 6.0, 14.0, alpha(cv::SURFACE_HI, 0.92));
+        let vis = self.rows.visible(n);
+        for k in vis.clone() {
+            if k == self.current && playing {
+                let ry = self.rows.y(k, top, row) + (row - 6.0) / 2.0;
                 for b in 0..3 {
                     let hgt = 6.0 + 10.0 * ((time * 7.0 + b as f32 * 1.9).sin() * 0.5 + 0.5);
-                    c.fill(LIST_X + 14.0 + b as f32 * 7.0, ry + 8.0 - hgt, 4.0, hgt, 2.0, cv::ACCENT_HI);
+                    c.fill(list_x + 14.0 + b as f32 * 7.0, ry + 8.0 - hgt, 4.0, hgt, 2.0, cv::ACCENT_HI);
                 }
-            } else {
-                c.text_center(&ctx.text, Face::Body, &format!("{}", k + 1), LIST_X + 24.0, ry, 18.0, cv::FAINT);
+            }
+        }
+        // Pass 2: SDF focus ring.
+        widgets::focus_ring(ctx, c, list_x, hy, lw, row - 6.0, 14.0, 1.0);
+        // Pass 3: all queue track numbers and titles in one font batch.
+        for k in vis {
+            let q = &self.queue[k];
+            let ry = self.rows.y(k, top, row) + (row - 6.0) / 2.0;
+            let current = k == self.current;
+            if !(current && playing) {
+                c.text_center(&ctx.text, Face::Body, &format!("{}", k + 1), list_x + 24.0, ry, 18.0, cv::FAINT);
             }
             ctx.text.need(&q.title);
             let label = ctx.text.fit(Face::Body, &q.title, 21.0, lw - 64.0);
             let color = if current { cv::ACCENT_HI } else { cv::TEXT };
-            c.text_mid(&ctx.text, Face::Body, &label, LIST_X + 50.0, ry, 21.0, color);
+            c.text_mid(&ctx.text, Face::Body, &label, list_x + 50.0, ry, 21.0, color);
         }
         c.unclip();
+        if has_scroll {
+            widgets::scrollbar(c, list_x + lw + 6.0, top, clip_h - 8.0, self.rows.scroll_pos(), vis_rows, n, 1.0);
+        }
 
         if self.menu.is_none() {
             let a = if self.focus != self.current {

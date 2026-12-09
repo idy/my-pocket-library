@@ -90,6 +90,24 @@ impl Covers {
         }
     }
 
+    /// Resizes generated covers and fixed tiles when the desktop window's scale
+    /// or DPI changes meaningfully.
+    pub fn resize(&mut self, scale: f32) {
+        let clamped = scale.clamp(1.0, 3.0);
+        if (clamped - self.scale).abs() < 0.15 {
+            return;
+        }
+        self.scale = clamped;
+        for (_, slot) in self.made.drain() {
+            if let State::Ready(t) = slot.state {
+                gfx::unload(t);
+            }
+        }
+        for (_, tex) in self.fixed.drain() {
+            gfx::unload(tex);
+        }
+    }
+
     /// Logical units as texture pixels.
     fn px(&self, v: f32) -> u32 {
         (v * self.scale).round().max(1.0) as u32
@@ -266,13 +284,13 @@ impl Covers {
     }
 
     /// A folder's shelf picture: its own cover in its own shape when it has
-    /// one, else the covers of its first books fanned out, with nothing
-    /// behind them.
+    /// one, else a tinted card holding the covers of its first books in a grid.
     pub fn folder(
         &mut self,
         path: &str,
         own: Option<&FolderCover>,
         books: &[&Entry],
+        tint: Color,
         root: &Path,
         renderer: &Renderer,
     ) -> Look {
@@ -310,9 +328,11 @@ impl Covers {
         if let Some(look) = self.made(&key) {
             return look;
         }
+        let card_r = CARD_RADIUS * self.scale;
+        let bg = rgba(tint);
         self.draw_later(key, move || {
             let covers: Vec<Pixels> = covers.iter().map(|p| (**p).clone()).collect();
-            Some(art::fan(w, h, &covers))
+            Some(art::folder_fan_card(w, h, card_r, bg, &covers))
         })
     }
 
@@ -338,22 +358,9 @@ impl Covers {
         self.fixed(format!("tile:{icon:?}"), |s| art::tile(icon, s.px(size), art::rgb(top), art::rgb(bottom)))
     }
 
-    /// A focus ring for a `w`×`h` box with corner radius `r`, reaching
-    /// `RING_PAD` outside it.
-    pub fn ring(&mut self, w: f32, h: f32, r: f32) -> Texture2D {
-        self.fixed(format!("ring:{w}x{h}:{r}"), |s| {
-            let pad = 2.0 * RING_PAD;
-            art::outline(s.px(w + pad), s.px(h + pad), (r + RING_PAD) * s.scale, 4.0 * s.scale)
-        })
-    }
-
-    /// A soft shadow for a `w`×`h` box, and how far it reaches past the box.
-    pub fn shadow(&mut self, w: f32, h: f32, r: f32) -> (Texture2D, f32) {
-        const BLUR: f32 = 14.0;
-        let tex = self.fixed(format!("shadow:{w}x{h}:{r}"), |s| {
-            art::shadow(s.px(w), s.px(h), r * s.scale, BLUR * s.scale)
-        });
-        (tex, 2.0 * BLUR)
+    /// Number of cached fixed textures (for profiling).
+    pub fn fixed_count(&self) -> usize {
+        self.fixed.len()
     }
 
     /// Forgets every cover, after the library was rebuilt.

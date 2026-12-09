@@ -61,7 +61,7 @@ impl Settings {
         }
         let tmp = save.join("settings.ini.new");
         std::fs::write(&tmp, text)?;
-        std::fs::rename(tmp, save.join("settings.ini"))
+        crate::replace_file(&tmp, &save.join("settings.ini"))
     }
 
     /// The library root: the chosen folder, or the TF2 card when it is

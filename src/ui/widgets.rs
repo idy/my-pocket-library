@@ -1,6 +1,6 @@
 //! Pieces several screens draw: the button hints, titles, focus rings and
-//! shadows, progress bars, the toast, the volume bar, kind icons, sliding
-//! lists and the option menu. Text is never smaller than 18 units, for
+//! shadows, progress bars, scrollbars, the toast, the volume bar, kind icons,
+//! sliding lists and the option menu. Text is never smaller than 18 units, for
 //! children reading at arm's length.
 // Drawing takes a position, a size and colours.
 #![allow(clippy::too_many_arguments)]
@@ -14,14 +14,25 @@ use raylib_sys::Color;
 use shelf::anim::{ease_out_back, ease_out_cubic, lerp, Spring};
 use shelf::library::Kind;
 
-/// The middle of the row of button hints.
-pub const HINT_Y: f32 = 446.0;
 const KEY: Color = cv::rgb(0x3a3f4a);
 const ON_KEY: Color = cv::rgb(0x14161b);
 
-/// A button glyph centred on `cy` from `x`: a coloured circle for A, B, X
-/// and Y, a key for the others, and arrows for `LR` and `UD`. Returns its width.
-pub fn glyph(ctx: &Ctx, c: &Canvas, key: &str, x: f32, cy: f32, a: f32) -> f32 {
+/// The vertical centre of the bottom row of button hints.
+pub fn hint_y(c: &Canvas) -> f32 {
+    c.h() - 34.0
+}
+
+fn glyph_width(ctx: &Ctx, key: &str) -> f32 {
+    let r = 15.0;
+    match key {
+        "A" | "B" | "X" | "Y" => 2.0 * r,
+        "LR" | "UD" => 46.0,
+        _ => ctx.text.measure(Face::Bold, key, 16.0).max(10.0) + 22.0,
+    }
+}
+
+/// Draws only the shape part of a button glyph (Pass 1 of batched hints).
+fn glyph_shape(c: &Canvas, key: &str, x: f32, cy: f32, w: f32, a: f32) {
     let r = 15.0;
     let round = match key {
         "A" => Some(cv::rgb(0x3ddc97)),
@@ -32,67 +43,99 @@ pub fn glyph(ctx: &Ctx, c: &Canvas, key: &str, x: f32, cy: f32, a: f32) -> f32 {
     };
     if let Some(color) = round {
         c.circle(x + r, cy, r, alpha(color, a));
-        c.text_center(&ctx.text, Face::Bold, key, x + r, cy + 0.5, 17.0, alpha(ON_KEY, a));
-        return 2.0 * r;
+        return;
     }
     let white = alpha(cv::rgb(0xeef1f5), a);
+    c.fill(x, cy - r, w, 2.0 * r, 9.0, alpha(KEY, a));
+    if key == "LR" {
+        let (l, m) = (x + 15.0, x + 31.0);
+        c.triangle((l - 5.0, cy), (l + 4.0, cy - 6.0), (l + 4.0, cy + 6.0), white);
+        c.triangle((m + 5.0, cy), (m - 4.0, cy - 6.0), (m - 4.0, cy + 6.0), white);
+    } else if key == "UD" {
+        let (l, m) = (x + 15.0, x + 31.0);
+        c.triangle((l, cy - 6.0), (l - 6.0, cy + 4.0), (l + 6.0, cy + 4.0), white);
+        c.triangle((m, cy + 6.0), (m - 6.0, cy - 4.0), (m + 6.0, cy - 4.0), white);
+    }
+}
+
+/// Draws only the text label inside a button glyph (Pass 2 of batched hints).
+fn glyph_text(ctx: &Ctx, c: &Canvas, key: &str, x: f32, cy: f32, w: f32, a: f32) {
+    let r = 15.0;
     match key {
-        "LR" | "UD" => {
-            let w = 46.0;
-            c.fill(x, cy - r, w, 2.0 * r, 9.0, alpha(KEY, a));
-            let (l, m) = (x + 15.0, x + 31.0);
-            if key == "LR" {
-                c.triangle((l - 5.0, cy), (l + 4.0, cy - 6.0), (l + 4.0, cy + 6.0), white);
-                c.triangle((m + 5.0, cy), (m - 4.0, cy - 6.0), (m - 4.0, cy + 6.0), white);
-            } else {
-                c.triangle((l, cy - 6.0), (l - 6.0, cy + 4.0), (l + 6.0, cy + 4.0), white);
-                c.triangle((m, cy + 6.0), (m - 6.0, cy - 4.0), (m + 6.0, cy - 4.0), white);
-            }
-            w
+        "A" | "B" | "X" | "Y" => {
+            c.text_center(&ctx.text, Face::Bold, key, x + r, cy + 0.5, 17.0, alpha(ON_KEY, a));
         }
+        "LR" | "UD" => {}
         _ => {
-            let w = ctx.text.measure(Face::Bold, key, 16.0).max(10.0) + 22.0;
-            c.fill(x, cy - r, w, 2.0 * r, 9.0, alpha(KEY, a));
-            c.text_center(&ctx.text, Face::Bold, key, x + w / 2.0, cy + 0.5, 16.0, white);
-            w
+            c.text_center(&ctx.text, Face::Bold, key, x + w / 2.0, cy + 0.5, 16.0, alpha(cv::rgb(0xeef1f5), a));
         }
     }
 }
 
-/// The bottom row of button hints, drawn on the background; B, to go back,
-/// always sits at the right.
+/// The bottom row of button hints, drawn in two batched passes (shapes, then
+/// text); B, to go back, always sits at the right.
 pub fn hints(ctx: &Ctx, c: &Canvas, items: &[(&str, &str)]) {
     hints_faded(ctx, c, items, 1.0);
 }
 
 pub fn hints_faded(ctx: &Ctx, c: &Canvas, items: &[(&str, &str)], a: f32) {
-    let cy = HINT_Y;
-    let mut x = 24.0;
-    for (key, label) in items.iter().filter(|(k, _)| *k != "B") {
-        x += glyph(ctx, c, key, x, cy, a) + 10.0;
-        x += c.text_mid(&ctx.text, Face::Body, label, x, cy, 20.0, alpha(cv::HINT, a)) + 26.0;
+    if a <= 0.0 || items.is_empty() {
+        return;
     }
-    if let Some((key, label)) = items.iter().find(|(k, _)| *k == "B") {
-        let left = c.text_right(&ctx.text, Face::Body, label, cv::W - 24.0, cy, 20.0, alpha(cv::HINT, a));
-        glyph(ctx, c, key, left - 40.0, cy, a);
+    let cy = hint_y(c);
+    let mut left_layout: Vec<(&str, &str, f32, f32, f32)> = Vec::with_capacity(items.len());
+    let mut x = 24.0;
+    for &(key, label) in items.iter().filter(|(k, _)| *k != "B") {
+        let gw = glyph_width(ctx, key);
+        let lw = ctx.text.measure(Face::Body, label, 20.0);
+        left_layout.push((key, label, x, gw, x + gw + 10.0));
+        x += gw + 10.0 + lw + 26.0;
+    }
+    let back = items.iter().find(|(k, _)| *k == "B").map(|&(key, label)| {
+        let lw = ctx.text.measure(Face::Body, label, 20.0);
+        let label_x = c.w() - 24.0 - lw;
+        let gw = glyph_width(ctx, key);
+        (key, label, label_x - gw - 10.0, gw, label_x)
+    });
+
+    // Pass 1: all button backgrounds and arrows in one ShapeAtlas batch.
+    for &(key, _, gx, gw, _) in &left_layout {
+        glyph_shape(c, key, gx, cy, gw, a);
+    }
+    if let Some((key, _, gx, gw, _)) = back {
+        glyph_shape(c, key, gx, cy, gw, a);
+    }
+
+    // Pass 2: all button glyph letters and hint labels in one font batch.
+    let label_col = alpha(cv::HINT, a);
+    for &(key, label, gx, gw, lx) in &left_layout {
+        glyph_text(ctx, c, key, gx, cy, gw, a);
+        c.text_mid(&ctx.text, Face::Body, label, lx, cy, 20.0, label_col);
+    }
+    if let Some((key, label, gx, gw, lx)) = back {
+        glyph_text(ctx, c, key, gx, cy, gw, a);
+        c.text_mid(&ctx.text, Face::Body, label, lx, cy, 20.0, label_col);
     }
 }
 
 /// A screen's title at the top left, with the rest of its path after it.
 pub fn title(ctx: &mut Ctx, c: &Canvas, main: &str, rest: &str) {
-    title_to(ctx, c, main, rest, cv::W - 24.0);
+    title_to(ctx, c, main, rest, c.w() - 24.0);
 }
 
 /// A screen's title, kept left of `right`.
 pub fn title_to(ctx: &mut Ctx, c: &Canvas, main: &str, rest: &str, right: f32) {
     ctx.text.need(main);
     ctx.text.need(rest);
-    let main = ctx.text.fit(Face::Title, main, 32.0, (right - 24.0).min(400.0));
+    let max_main = (right - 24.0).min(c.w() * 0.65);
+    let main = ctx.text.fit(Face::Title, main, 32.0, max_main);
     let w = c.text_mid(&ctx.text, Face::Title, &main, 24.0, 40.0, 32.0, cv::TEXT);
     if !rest.is_empty() {
         let room = right - (24.0 + w + 14.0);
-        let rest = ctx.text.fit_start(Face::Body, rest, 20.0, room);
-        c.text_mid(&ctx.text, Face::Body, &rest, 24.0 + w + 14.0, 42.0, 20.0, cv::SUB);
+        if room > 24.0 {
+            let rest = ctx.text.fit_start(Face::Body, rest, 20.0, room);
+            c.text_mid(&ctx.text, Face::Body, &rest, 24.0 + w + 14.0, 42.0, 20.0, cv::SUB);
+        }
     }
 }
 
@@ -100,31 +143,51 @@ pub fn title_to(ctx: &mut Ctx, c: &Canvas, main: &str, rest: &str, right: f32) {
 pub fn message(ctx: &mut Ctx, c: &Canvas, title: &str, hint: &str) {
     ctx.text.need(title);
     ctx.text.need(hint);
-    let title = ctx.text.fit(Face::Bold, title, 26.0, 590.0);
-    c.text_center(&ctx.text, Face::Bold, &title, cv::W / 2.0, 206.0, 26.0, cv::TEXT);
-    let hint = ctx.text.fit(Face::Body, hint, 20.0, 590.0);
-    c.text_center(&ctx.text, Face::Body, &hint, cv::W / 2.0, 248.0, 20.0, cv::SUB);
+    let max_w = (c.w() - 50.0).min(640.0);
+    let cy = c.h() * 0.45;
+    let title = ctx.text.fit(Face::Bold, title, 26.0, max_w);
+    c.text_center(&ctx.text, Face::Bold, &title, c.w() / 2.0, cy - 10.0, 26.0, cv::TEXT);
+    if !hint.is_empty() {
+        let hint = ctx.text.fit(Face::Body, hint, 20.0, max_w);
+        c.text_center(&ctx.text, Face::Body, &hint, c.w() / 2.0, cy + 32.0, 20.0, cv::SUB);
+    }
 }
 
-/// The white focus ring around a `w`×`h` box with corner radius `r`.
-pub fn focus_ring(ctx: &mut Ctx, c: &Canvas, x: f32, y: f32, w: f32, h: f32, r: f32, a: f32) {
-    let tex = ctx.covers.ring(w, h, r);
+/// The crisp white SDF focus ring around a `w`×`h` box with corner radius `r`.
+pub fn focus_ring(_ctx: &mut Ctx, c: &Canvas, x: f32, y: f32, w: f32, h: f32, r: f32, a: f32) {
     let p = RING_PAD;
-    c.texture(&tex, x - p, y - p, w + 2.0 * p, h + 2.0 * p, alpha(cv::WHITE, a));
+    c.outline(x - p, y - p, w + 2.0 * p, h + 2.0 * p, r + p, 4.0, alpha(cv::WHITE, a));
 }
 
-/// A soft shadow under a `w`×`h` box, dropped `drop` units.
-pub fn shadow(ctx: &mut Ctx, c: &Canvas, x: f32, y: f32, w: f32, h: f32, r: f32, drop: f32, a: f32) {
-    let (tex, pad) = ctx.covers.shadow(w, h, r);
-    c.texture(&tex, x - pad, y - pad + drop, w + 2.0 * pad, h + 2.0 * pad, alpha(cv::WHITE, a));
+/// A soft 9-slice drop shadow under a `w`×`h` box, dropped `drop` units.
+pub fn shadow(_ctx: &mut Ctx, c: &Canvas, x: f32, y: f32, w: f32, h: f32, r: f32, drop: f32, a: f32) {
+    c.shadow(x, y, w, h, r, drop, a);
 }
 
 pub fn bar(c: &Canvas, x: f32, y: f32, w: f32, h: f32, frac: f32, color: Color) {
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
     c.fill(x, y, w, h, h / 2.0, alpha(cv::WHITE, 0.16));
     let f = frac.clamp(0.0, 1.0);
     if f > 0.0 {
-        c.fill(x, y, (w * f).max(h), h, h / 2.0, color);
+        c.fill(x, y, (w * f).max(h).min(w), h, h / 2.0, color);
     }
+}
+
+/// A subtle vertical scrollbar thumb when `total > visible`.
+pub fn scrollbar(c: &Canvas, x: f32, y: f32, h: f32, scroll: f32, visible: usize, total: usize, a: f32) {
+    if total <= visible || visible == 0 || h <= 16.0 || a <= 0.0 {
+        return;
+    }
+    let w = 4.0;
+    c.fill(x, y, w, h, w / 2.0, alpha(cv::WHITE, 0.08 * a));
+    let frac = (visible as f32 / total as f32).clamp(0.12, 1.0);
+    let thumb_h = (h * frac).max(20.0);
+    let max_scroll = (total - visible) as f32;
+    let pos = if max_scroll > 0.0 { (scroll / max_scroll).clamp(0.0, 1.0) } else { 0.0 };
+    let thumb_y = y + pos * (h - thumb_h);
+    c.fill(x, thumb_y, w, thumb_h, w / 2.0, alpha(cv::SUB, 0.55 * a));
 }
 
 /// A green tick in a circle, for finished items.
@@ -150,17 +213,18 @@ pub fn fade(time: f64, until: f64, life: f64) -> f32 {
 }
 
 pub fn toast(ctx: &Ctx, c: &Canvas, s: &str, a: f32) {
-    let w = (ctx.text.measure(Face::Body, s, 20.0) + 48.0).min(600.0);
-    let x = (cv::W - w) / 2.0;
-    let y = 372.0 + (1.0 - ease_out_cubic(a)) * 14.0;
+    let max_w = (c.w() - 40.0).min(600.0);
+    let w = (ctx.text.measure(Face::Body, s, 20.0) + 48.0).min(max_w);
+    let x = (c.w() - w) / 2.0;
+    let y = c.h() - 108.0 + (1.0 - ease_out_cubic(a)) * 14.0;
     c.fill(x, y, w, 50.0, 25.0, alpha(cv::SURFACE_HI, 0.97 * a));
     let s = ctx.text.fit(Face::Body, s, 20.0, w - 48.0);
-    c.text_center(&ctx.text, Face::Body, &s, cv::W / 2.0, y + 25.0, 20.0, alpha(cv::TEXT, a));
+    c.text_center(&ctx.text, Face::Body, &s, c.w() / 2.0, y + 25.0, 20.0, alpha(cv::TEXT, a));
 }
 
 pub fn volume(ctx: &Ctx, c: &Canvas, level: f32, a: f32) {
     let (w, h) = (320.0, 56.0);
-    let x = (cv::W - w) / 2.0;
+    let x = (c.w() - w) / 2.0;
     let y = 20.0 - (1.0 - ease_out_cubic(a)) * 14.0;
     c.fill(x, y, w, h, h / 2.0, alpha(cv::SURFACE_HI, 0.97 * a));
     let label_w =
@@ -242,11 +306,10 @@ pub fn download_badge(c: &Canvas, cx: f32, cy: f32, r: f32, state: Option<Option
             let w = (r * 0.16).max(3.0);
             c.ring(cx, cy, r - w, r, 0.0, 360.0, alpha(cv::WHITE, 0.22));
             match done {
-                Some(f) => c.ring(cx, cy, r - w, r, -90.0, -90.0 + 360.0 * f.max(0.02), cv::ACCENT),
+                Some(f) => c.ring_capped(cx, cy, r - w, r, -90.0, -90.0 + 360.0 * f.max(0.02), cv::ACCENT),
                 None => {
-                    // Waiting: a short arc going round.
                     let a = (time * 240.0 % 360.0) as f32;
-                    c.ring(cx, cy, r - w, r, a, a + 70.0, cv::ACCENT_HI);
+                    c.ring_capped(cx, cy, r - w, r, a, a + 70.0, cv::ACCENT_HI);
                 }
             }
             download_icon(c, cx, cy, r * 0.95, cv::WHITE);
@@ -275,7 +338,19 @@ pub struct List {
 impl List {
     /// A list showing `rows` rows at a time.
     pub fn new(rows: usize) -> List {
-        List { focus: 0, rows, bar: Spring::new(0.0), scroll: Spring::new(0.0) }
+        List { focus: 0, rows: rows.max(1), bar: Spring::new(0.0), scroll: Spring::new(0.0) }
+    }
+
+    pub fn set_rows(&mut self, rows: usize) {
+        self.rows = rows.max(1);
+    }
+
+    pub fn rows(&self) -> usize {
+        self.rows
+    }
+
+    pub fn scroll_pos(&self) -> f32 {
+        self.scroll.value
     }
 
     /// Moves the focus with Up and Down among `n` rows; true when it moved.
@@ -382,27 +457,37 @@ impl Menu {
 
     pub fn draw(&self, ctx: &mut Ctx, c: &Canvas) {
         let e = ease_out_cubic(self.age / 0.22);
-        c.fill(0.0, 0.0, cv::W, cv::H, 0.0, alpha(cv::BLACK, 0.6 * e));
+        c.fill(0.0, 0.0, c.w(), c.h(), 0.0, alpha(cv::BLACK, 0.6 * e));
         let k = lerp(0.9, 1.0, ease_out_back(self.age / 0.3));
-        let p = c.zoomed(k, cv::W / 2.0, cv::H / 2.0, 0.0);
+        let p = c.zoomed(k, c.w() / 2.0, c.h() / 2.0, 0.0);
         let h = MENU_ROW * self.items.len() as f32 + 28.0;
-        let (x, w) = (90.0, 460.0);
-        let y = (cv::H - h) / 2.0 - 18.0;
+        let w = (c.w() - 120.0).clamp(420.0, 520.0);
+        let x = (c.w() - w) / 2.0;
+        let y = (c.h() - h) / 2.0 - 18.0;
+
+        // Pass 1: shadow, panel, highlight bar, focused arrows.
         shadow(ctx, &p, x, y, w, h, 26.0, 10.0, 0.6 * e);
         p.fill(x, y, w, h, 26.0, alpha(cv::SURFACE, e));
         let hy = y + 14.0 + self.bar.value * MENU_ROW;
         p.fill(x + 12.0, hy, w - 24.0, MENU_ROW - 6.0, 16.0, alpha(cv::SURFACE_HI, e));
+        let right = x + w - 32.0;
+        if let Some((_, value)) = self.items.get(self.focus) {
+            let cy = y + 14.0 + MENU_ROW * self.focus as f32 + (MENU_ROW - 6.0) / 2.0;
+            let vw = ctx.text.measure(Face::Bold, value, 22.0);
+            let left = (right - 20.0) - vw;
+            arrows(&p, left - 22.0, right, cy, alpha(cv::ACCENT_HI, e));
+        }
+
+        // Pass 2: SDF focus ring.
         focus_ring(ctx, &p, x + 12.0, hy, w - 24.0, MENU_ROW - 6.0, 16.0, e);
+
+        // Pass 3: all menu text labels in one font batch.
         for (n, (key, value)) in self.items.iter().enumerate() {
             let cy = y + 14.0 + MENU_ROW * n as f32 + (MENU_ROW - 6.0) / 2.0;
             let focused = n == self.focus;
             p.text_mid(&ctx.text, Face::Body, shelf::i18n::t(key), x + 32.0, cy, 22.0, alpha(cv::TEXT, e));
             let color = alpha(if focused { cv::ACCENT_HI } else { cv::SUB }, e);
-            let right = x + w - 32.0;
-            let left = p.text_right(&ctx.text, Face::Bold, value, right - if focused { 20.0 } else { 0.0 }, cy, 22.0, color);
-            if focused {
-                arrows(&p, left - 22.0, right, cy, color);
-            }
+            p.text_right(&ctx.text, Face::Bold, value, right - if focused { 20.0 } else { 0.0 }, cy, 22.0, color);
         }
         hints_faded(ctx, c, &[("A", shelf::i18n::t("choose")), ("B", shelf::i18n::t("back"))], e);
     }

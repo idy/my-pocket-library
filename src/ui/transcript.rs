@@ -5,7 +5,7 @@
 //! Left and Right go to the previous and next line, L and R to the previous
 //! and next track; repeat plays the line again and again.
 
-use super::app::{background, Ctx, Nav, Screen};
+use super::app::{Ctx, Nav, Screen};
 use super::canvas::{self as cv, alpha, Canvas};
 use super::input::Button;
 use super::playback::{self, speed_label, SPEEDS};
@@ -31,10 +31,7 @@ const SMALL: f32 = 0.58;
 const SIZE: f32 = 30.0;
 const LINE: f32 = 40.0;
 const GAP: f32 = 20.0;
-const LEFT: f32 = 44.0;
-const WIDTH: f32 = 556.0;
 const TOP: f32 = 64.0;
-const BOTTOM: f32 = 386.0;
 /// Where the top of the line being spoken is kept.
 const FOCUS_Y: f32 = 136.0;
 const SCROLL_STEP: f32 = 120.0;
@@ -42,8 +39,15 @@ const SCROLL_STEP: f32 = 120.0;
 const FADE: f32 = 36.0;
 
 /// How visible a line centred at `cy` is, fading near the edges.
-fn edge(cy: f32) -> f32 {
-    ((cy - TOP) / FADE).min((BOTTOM - cy) / FADE).clamp(0.0, 1.0)
+fn edge(cy: f32, bottom: f32) -> f32 {
+    ((cy - (TOP + 8.0)) / FADE).min(((bottom - 12.0) - cy) / FADE).clamp(0.0, 1.0)
+}
+
+fn column(c: &Canvas) -> (f32, f32, f32) {
+    let width = (c.w() - 88.0).min(760.0).max(320.0);
+    let left = (c.w() - width) / 2.0;
+    let bottom = (c.h() - 94.0).max(TOP + 120.0);
+    (left, width, bottom)
 }
 /// After scrolling by hand, the article follows the audio again this much later.
 const MANUAL: f32 = 6.0;
@@ -64,6 +68,7 @@ pub struct Transcript {
     /// The article's paragraphs, when there are no subtitles.
     paragraphs: Vec<String>,
     blocks: Vec<Block>,
+    layout_width: f32,
     height: f32,
     track: usize,
     player: Option<Player>,
@@ -113,6 +118,7 @@ impl Transcript {
             cues,
             paragraphs,
             blocks: Vec::new(),
+            layout_width: 0.0,
             height: 0.0,
             track: at.unwrap_or(0),
             player: None,
@@ -290,11 +296,13 @@ impl Transcript {
         }
     }
 
-    /// Wraps the text once, as the fonts measure it.
-    fn lay_out(&mut self, ctx: &mut Ctx) {
-        if !self.blocks.is_empty() {
+    /// Wraps the text whenever the content column width changes.
+    fn lay_out(&mut self, ctx: &mut Ctx, width: f32) {
+        if !self.blocks.is_empty() && (self.layout_width - width).abs() < 2.0 {
             return;
         }
+        self.blocks.clear();
+        self.layout_width = width;
         let texts: Vec<&String> =
             if self.cues.is_empty() { self.paragraphs.iter().collect() } else { self.cues.iter().map(|c| &c.text).collect() };
         let all: String = texts.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" ");
@@ -302,7 +310,7 @@ impl Transcript {
         let mut y = 0.0;
         let size = if self.cues.is_empty() { SIZE } else { BIG };
         for text in texts {
-            let lines = ctx.text.wrap(Face::Body, text, size, WIDTH);
+            let lines = ctx.text.wrap(Face::Body, text, size, width);
             let h = lines.len() as f32 * LINE;
             self.blocks.push(Block { lines, y, h });
             y += h + GAP;
@@ -310,8 +318,8 @@ impl Transcript {
         self.height = (y - GAP).max(0.0);
     }
 
-    fn scroll_target(&self) -> f32 {
-        let view = BOTTOM - TOP;
+    fn scroll_target(&self, bottom: f32) -> f32 {
+        let view = bottom - TOP;
         let max = (self.height - view * 0.5).max(0.0);
         if !self.cues.is_empty() {
             return 0.0;
@@ -352,9 +360,10 @@ impl Screen for Transcript {
             if i.pressed(Button::A) {
                 self.toggle(ctx);
             }
+            let (_, _, bottom) = column(&Canvas::now());
             if self.cues.is_empty() && (up || down) {
                 let step = if down { SCROLL_STEP } else { -SCROLL_STEP };
-                let max = (self.height - (BOTTOM - TOP) * 0.5).max(0.0);
+                let max = (self.height - (bottom - TOP) * 0.5).max(0.0);
                 self.scroll.to((self.scroll.target + step).clamp(0.0, max));
                 self.manual = MANUAL;
             } else if left || up {
@@ -374,8 +383,9 @@ impl Screen for Transcript {
             }
         }
         self.manual = (self.manual - ctx.dt).max(0.0);
+        let (_, _, bottom) = column(&Canvas::now());
         if self.manual <= 0.0 && !self.blocks.is_empty() {
-            let target = self.scroll_target();
+            let target = self.scroll_target(bottom);
             self.scroll.to(target);
         }
         self.scroll.step(ctx.dt);
@@ -403,24 +413,24 @@ impl Screen for Transcript {
     }
 
     fn draw(&mut self, ctx: &mut Ctx, c: &Canvas) {
-        self.lay_out(ctx);
-        background(c);
+        let (col_left, col_width, bottom) = column(c);
+        self.lay_out(ctx, col_width);
         let total = self.total();
         let time = if total > 0.0 { format!("{} / {}", clock(self.now()), clock(total)) } else { String::new() };
-        let left = c.text_right(&ctx.text, Face::Body, &time, cv::W - 24.0, 32.0, 20.0, cv::ACCENT_HI);
+        let left = c.text_right(&ctx.text, Face::Body, &time, c.w() - 24.0, 32.0, 20.0, cv::ACCENT_HI);
         ctx.text.need(&self.entry.title);
         let title = ctx.text.fit(Face::Bold, &self.entry.title, 24.0, left - 24.0 - 24.0);
         c.text_mid(&ctx.text, Face::Bold, &title, 24.0, 32.0, 24.0, cv::TEXT);
-        c.clip(0.0, TOP, cv::W, BOTTOM - TOP);
+        c.clip(0.0, TOP, c.w(), bottom - TOP);
         if self.cues.is_empty() {
             for block in &self.blocks {
                 let y = TOP + 8.0 + block.y - self.scroll.value;
-                if y + block.h < TOP || y > BOTTOM {
+                if y + block.h < TOP || y > bottom {
                     continue;
                 }
                 for (k, line) in block.lines.iter().enumerate() {
                     let cy = y + LINE * (k as f32 + 0.5);
-                    c.text_mid(&ctx.text, Face::Body, line, LEFT, cy, SIZE, alpha(cv::HINT, edge(cy)));
+                    c.text_mid(&ctx.text, Face::Body, line, col_left, cy, SIZE, alpha(cv::HINT, edge(cy, bottom)));
                 }
             }
         } else if !self.blocks.is_empty() {
@@ -438,28 +448,35 @@ impl Screen for Transcript {
             }
             let i0 = (f.floor() as usize).min(n - 1);
             let at = ys[i0] + (f - i0 as f32) * step(i0, &self.blocks[i0]);
+            let focus_y = (TOP + (bottom - TOP) * 0.22).max(FOCUS_Y);
+            // Draw the active accent bar first so text lines batch cleanly.
+            if let Some(i) = current.filter(|&i| i < n) {
+                let k = scale(i);
+                let top = focus_y + ys[i] - at;
+                let h = self.blocks[i].lines.len() as f32 * BIG_LINE * k;
+                if top + h >= TOP && top <= bottom {
+                    c.fill(col_left - 20.0, top + 6.0 * k, 5.0, h - 12.0 * k, 2.5, cv::ACCENT);
+                }
+            }
             for (i, b) in self.blocks.iter().enumerate() {
                 let k = scale(i);
-                let top = FOCUS_Y + ys[i] - at;
+                let top = focus_y + ys[i] - at;
                 let h = b.lines.len() as f32 * BIG_LINE * k;
-                if top + h < TOP || top > BOTTOM {
+                if top + h < TOP || top > bottom {
                     continue;
                 }
                 let lit = if current == Some(i) { 1.0 } else { near(i) * 0.5 };
                 let color = cv::mix(alpha(cv::SUB, 0.5), cv::TEXT, lit);
-                if current == Some(i) {
-                    c.fill(LEFT - 20.0, top + 6.0 * k, 5.0, h - 12.0 * k, 2.5, cv::ACCENT);
-                }
                 for (j, line) in b.lines.iter().enumerate() {
                     let cy = top + BIG_LINE * k * (j as f32 + 0.5);
-                    c.text_mid(&ctx.text, Face::Body, line, LEFT, cy, BIG * k, alpha(color, edge(cy)));
+                    c.text_mid(&ctx.text, Face::Body, line, col_left, cy, BIG * k, alpha(color, edge(cy, bottom)));
                 }
             }
         }
         c.unclip();
         if total > 0.0 {
             let frac = (self.now() / total).clamp(0.0, 1.0) as f32;
-            widgets::bar(c, 24.0, 398.0, cv::W - 48.0, 6.0, frac, cv::ACCENT);
+            widgets::bar(c, 24.0, c.h() - 82.0, c.w() - 48.0, 6.0, frac, cv::ACCENT);
         }
         let playing = self.playing();
         let mut hints: Vec<(&str, &str)> = Vec::new();

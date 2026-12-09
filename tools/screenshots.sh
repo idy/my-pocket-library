@@ -1,7 +1,7 @@
 #!/bin/sh
-# tools/screenshots.sh: captures the Store screenshots from a desktop build,
-# with the generated sample library and the Chinese UI, into store/screenshots.
-# Needs GStreamer and the PDFium of scripts/fetch-pdfium.sh.
+# tools/screenshots.sh: captures the Store screenshots at 1024×768 from a
+# desktop build, with the generated sample library and the Chinese UI, into
+# store/screenshots. Runs in the background without taking focus.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
@@ -9,16 +9,20 @@ cd "$root"
 sh scripts/fetch-pdfium.sh
 cargo build --locked
 save=$(mktemp -d "${TMPDIR:-/tmp}/shelf-shots.XXXXXX")
+trap 'rm -rf "$save"' EXIT
 out=store/screenshots
 mkdir -p "$out"
 shot() {
     SHELF_TF2="$root/samples/library" GIZLET_SAVE_DIR="$save" GIZLET_LANG=zh-CN \
-        SHELF_SCRIPT="$2" SHELF_CAPTURE="$out/$1.png" ./target/debug/shelf
+        SHELF_WINDOW=1024x768 SHELF_SCRIPT="$2" SHELF_CAPTURE="$out/$1.png" ./target/debug/shelf
 }
-shot shelf "A wait:1.5"
-shot reader "A A A Right A wait:0.5"
-shot listen "A A A Y wait:1.5"
-shot unlock "A A A Y wait:6.5 B"
-shot recent "Right A wait:1"
-shot settings "Right Right A wait:1"
+# Folders in natural order on home:
+# 0=Continue, 1=Picture books, 2=Songs, 3=Stories, 4=Textbooks, 5=Videos, 6=Settings
+shot shelf "Right wait:1.5"
+shot transcript "Right Right Right A A Right wait:0.5"
+shot reader "Right A A Right A wait:0.5"
+shot listen "Right A A A Y wait:1.5"
+shot unlock "Right A A A Y wait:6.5 B"
+shot recent "Y wait:1"
+shot settings "Right Right Right Right Right Right A wait:1"
 echo "$out"

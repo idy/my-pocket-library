@@ -1,5 +1,9 @@
 name: Gizlet CI and Store Release
 
+# Pull requests build and test. Every push to main publishes a development
+# release <version>-dev.<run number> to the Store's dev channel; pushing the tag
+# v<version> on main publishes the stable release. Do not add paths filters.
+
 on:
   pull_request:
     branches: [main]
@@ -68,9 +72,59 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  package-windows:
+    name: Test and package (Windows x64)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash
+    env:
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+      PYTHON: python
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          lfs: true
+          persist-credentials: false
+      - uses: gizlet/.github/.github/actions/version@latest
+      - run: rustup target add x86_64-pc-windows-msvc
+      - run: ./scripts/dev.sh test
+      - run: ./scripts/dev.sh package x86_64-pc-windows-msvc
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gizlet-packages-windows
+          path: dist/*.gzl
+          if-no-files-found: error
+          overwrite: true
+
+  package-macos:
+    name: Test and package (macOS)
+    runs-on: macos-26
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          lfs: true
+          persist-credentials: false
+      - uses: gizlet/.github/.github/actions/version@latest
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: ./scripts/dev.sh test
+      - run: ./scripts/dev.sh package aarch64-apple-darwin x86_64-apple-darwin
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: gizlet-packages-macos
+          path: dist/*.gzl
+          if-no-files-found: error
+          overwrite: true
+
   packages:
     name: Collect packages
-    needs: [package]
+    needs: [package, package-windows, package-macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: read

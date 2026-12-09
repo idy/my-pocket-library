@@ -1,17 +1,19 @@
 id = "io.gizlet.shelf"
 name = "My Pocket Library"
-version = "0.3.4"
+version = "0.4.0"
 kind = "app"
 category = "app"
 subcategories = ["learning"]
 description = "Read along with timed subtitles on Gizlet. Browse a library catalog, download one episode or a whole album, and listen offline."
 color = "#2F7DD1"
+pattern = "store/pattern.png"
 license = "MIT"
 runtime = 1
 icon = "store/icon.png"
 cover = "store/cover.png"
 screenshots = [
     "store/screenshots/shelf.png",
+    "store/screenshots/transcript.png",
     "store/screenshots/reader.png",
     "store/screenshots/listen.png",
     "store/screenshots/unlock.png",
@@ -67,4 +69,19 @@ actions = { zh-CN = "往后翻 10 本，或下一首" }
 [[packages]]
 target = "aarch64-unknown-linux-gnu"
 tier = "lite"
+entry = "bin/shelf"
+
+[[packages]]
+target = "x86_64-pc-windows-msvc"
+tier = "full"
+entry = "bin/shelf.exe"
+
+[[packages]]
+target = "aarch64-apple-darwin"
+tier = "full"
+entry = "bin/shelf"
+
+[[packages]]
+target = "x86_64-apple-darwin"
+tier = "full"
 entry = "bin/shelf"

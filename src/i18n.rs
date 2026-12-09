@@ -118,6 +118,7 @@ pub fn text(lang: Lang, key: &'static str) -> &'static str {
         "lock_after" => ("Screen off after", "纯听熄屏"),
         "library_folder" => ("Library folder", "书库文件夹"),
         "tf2_card" => ("TF2 card", "TF2 存储卡"),
+        "local_library" => ("Local library", "本地书库"),
         "home_folder" => ("Home", "主目录"),
         "quick_scan" => ("Update library", "更新书库"),
         "full_scan" => ("Rebuild library", "重建书库"),

@@ -47,7 +47,7 @@ pub fn save_png(path: &Path, pixels: &Pixels) -> Result<(), String> {
         image::ImageFormat::Png,
     )
     .map_err(|e| e.to_string())?;
-    std::fs::rename(tmp, path).map_err(|e| e.to_string())
+    crate::replace_file(&tmp, path).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

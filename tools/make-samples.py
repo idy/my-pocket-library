@@ -1,17 +1,75 @@
 #!/usr/bin/env python3
 """Builds a small sample library from generated content only: PDFs drawn
-here, tones and test patterns from ffmpeg. It shows every layout My Pocket Library reads
-and is what the screenshots and checks use.
+here, illustrated PNG covers drawn in pure Python, and tones and test patterns
+from ffmpeg. It shows every layout My Pocket Library reads (picture books,
+textbooks, timed subtitle read-along, audio albums, and videos) and is what
+the screenshots and checks use.
 
     python3 tools/make-samples.py [DEST]   (samples/library by default)
 """
 
+import math
 import shutil
+import struct
 import subprocess
 import sys
+import zlib
 from pathlib import Path
 
 COLORS = [(0.36, 0.55, 0.94), (0.94, 0.48, 0.36), (0.31, 0.75, 0.56), (0.78, 0.49, 0.86), (0.91, 0.70, 0.23)]
+
+
+def write_png(path, width, height, rgba_rows):
+    """Writes an RGBA PNG using only the Python standard library."""
+    raw = bytearray()
+    for row in rgba_rows:
+        raw.append(0)
+        raw.extend(row)
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw), 6)) + chunk(b"IEND", b"")
+    path.write_bytes(data)
+
+
+def cover_stripes(path, width, height, top_rgb, bot_rgb, shapes):
+    """Draws a clean geometric children's cover PNG with gradient and shapes."""
+    rows = []
+    for y in range(height):
+        ty = y / max(height - 1, 1)
+        br = top_rgb[0] + (bot_rgb[0] - top_rgb[0]) * ty
+        bg = top_rgb[1] + (bot_rgb[1] - top_rgb[1]) * ty
+        bb = top_rgb[2] + (bot_rgb[2] - top_rgb[2]) * ty
+        row = bytearray(width * 4)
+        for x in range(width):
+            r, g, b = br, bg, bb
+            for kind, params, col in shapes:
+                if kind == "circle":
+                    cx, cy, rad = params
+                    d = math.hypot(x - cx, y - cy) - rad
+                    if d < 1.0:
+                        a = max(0.0, min(1.0, 0.5 - d))
+                        r = r * (1 - a) + col[0] * a
+                        g = g * (1 - a) + col[1] * a
+                        b = b * (1 - a) + col[2] * a
+                elif kind == "rect":
+                    rx, ry, rw, rh = params
+                    if rx <= x <= rx + rw and ry <= y <= ry + rh:
+                        r, g, b = col
+                elif kind == "wave":
+                    base_y, amp, freq = params
+                    wy = base_y + math.sin(x * freq) * amp
+                    if y >= wy:
+                        r, g, b = col
+            i = x * 4
+            row[i] = int(max(0, min(255, round(r))))
+            row[i + 1] = int(max(0, min(255, round(g))))
+            row[i + 2] = int(max(0, min(255, round(b))))
+            row[i + 3] = 255
+        rows.append(row)
+    write_png(path, width, height, rows)
 
 
 def pdf(path, pages, title):
@@ -78,9 +136,52 @@ def main():
     book2.mkdir(parents=True)
     for i, color in enumerate(["0xef7b5b", "0x5b8def", "0xe8b23a"]):
         picture(book2 / f"{i + 1:03}.jpg", color)
-    picture(book2 / "cover.jpg", "0xc77ddb", "640x480")
+    cover_stripes(
+        book2 / "cover.png",
+        480,
+        640,
+        (248, 244, 236),
+        (232, 224, 212),
+        [
+            ("circle", (150, 210, 105), (239, 123, 91)),
+            ("circle", (325, 290, 115), (91, 141, 239)),
+            ("circle", (220, 445, 95), (232, 178, 58)),
+            ("rect", (44, 560, 392, 22), (48, 58, 76)),
+        ],
+    )
     for i in range(3):
         tone(book2 / f"p{i + 1:03}.m4a", 440 + i * 40)
+
+    story = dest / "Stories" / "The Little Star"
+    story.mkdir(parents=True)
+    tone(story / "01 The Little Star.mp3", 392, 12)
+    (story / "subtitles.srt").write_text(
+        "1\n00:00:00,000 --> 00:00:03,000\nHigh above the quiet hills, a little star woke up.\n\n"
+        "2\n00:00:03,000 --> 00:00:06,000\nIt blinked once, twice, and painted the clouds with silver light.\n\n"
+        "3\n00:00:06,000 --> 00:00:09,000\nDown below, a sleepy fox looked up and smiled at the sky.\n\n"
+        "4\n00:00:09,000 --> 00:00:12,000\nGood night, little star. See you again tomorrow!\n",
+        encoding="utf-8",
+    )
+    (story / ".material.json").write_text(
+        '{"version":1,"kind":"story","tags":["bedtime","english"],"difficulty":{"level":"A1"}}\n',
+        encoding="utf-8",
+    )
+    cover_stripes(
+        story / "cover.png",
+        480,
+        640,
+        (28, 44, 88),
+        (56, 86, 152),
+        [
+            ("circle", (240, 220, 92), (255, 212, 92)),
+            ("circle", (284, 198, 76), (36, 56, 108)),
+            ("circle", (130, 140, 12), (255, 238, 170)),
+            ("circle", (360, 130, 10), (255, 238, 170)),
+            ("circle", (160, 320, 8), (255, 238, 170)),
+            ("wave", (470, 24, 0.014), (30, 50, 96)),
+            ("wave", (525, 18, 0.019), (20, 34, 68)),
+        ],
+    )
 
     text = dest / "Textbooks" / "Sample English" / "Grade 3 Unit 1"
     text.mkdir(parents=True)
@@ -95,8 +196,21 @@ def main():
     songs = dest / "Songs" / "Morning songs"
     songs.mkdir(parents=True)
     for i, name in enumerate(["Good morning", "Wash your hands", "Breakfast time"]):
-        tone(songs / f"{i + 1:02} {name}.ogg", 300 + i * 100, 4)
-    picture(songs / "cover.png", "0x45b5c4", "480x480")
+        tone(songs / f"{i + 1:02} {name}.mp3", 300 + i * 100, 4)
+    cover_stripes(
+        songs / "cover.png",
+        480,
+        480,
+        (69, 181, 196),
+        (42, 118, 148),
+        [
+            ("circle", (180, 290, 56), (255, 255, 255)),
+            ("circle", (315, 255, 56), (255, 255, 255)),
+            ("rect", (218, 120, 18, 170), (255, 255, 255)),
+            ("rect", (353, 85, 18, 170), (255, 255, 255)),
+            ("rect", (218, 92, 153, 28), (255, 212, 92)),
+        ],
+    )
 
     videos = dest / "Videos" / "Shapes and colors"
     videos.mkdir(parents=True)

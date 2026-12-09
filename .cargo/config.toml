@@ -1,0 +1,9 @@
+# Windows: link the C runtime statically, so the app runs on a clean Windows without the
+# Visual C++ redistributable. Adapted from Models Viewer / The Little Prince.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+# raylib-sys builds raylib with CMake, which picks the DLL runtime unless told otherwise. The
+# cmake crate reads this per-target name, so other targets keep their own cross-compiling setup.
+[env]
+CMAKE_TOOLCHAIN_FILE_x86_64_pc_windows_msvc = { value = "scripts/msvc-static-crt.cmake", relative = true }

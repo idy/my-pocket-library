@@ -358,6 +358,40 @@ pub fn fan(width: u32, height: u32, covers: &[Pixels]) -> Pixels {
     px
 }
 
+/// A folder without a cover of its own: a subtle dark tinted rounded card
+/// holding its first books' covers (up to four) in a clean grid so every
+/// folder card has a clear silhouette, shadow and focus ring.
+pub fn folder_fan_card(width: u32, height: u32, radius: f32, tint: Rgba, covers: &[Pixels]) -> Pixels {
+    let top = tint.mix(rgb(0x282d38), 0.72);
+    let bottom = BASE.mix(rgb(0x181b22), 0.65);
+    let mut px = rounded_gradient(width, height, radius, top, bottom);
+    let (w, h) = (width as f32, height as f32);
+    let n = covers.len().min(4);
+    let (cols, rows) = match n {
+        0 => return px,
+        1 => (1, 1),
+        2 => (2, 1),
+        _ => (2, 2),
+    };
+    let pad = 0.08 * w;
+    let gap = 0.06 * w;
+    let cw = (w - 2.0 * pad - gap * (cols as f32 - 1.0)) / cols as f32;
+    let ch = (h - 2.0 * pad - gap * (rows as f32 - 1.0)) / rows as f32;
+    for (k, cover) in covers.iter().take(n).enumerate() {
+        let thumb = cover_fit(cover, cw.round().max(1.0) as u32, ch.round().max(1.0) as u32, (0.04 * w).max(2.0));
+        let (tw, th) = (thumb.width as f32, thumb.height as f32);
+        let (col, row) = (k % cols, k / cols);
+        let in_row = if row + 1 == rows { n - row * cols } else { cols };
+        let row_w = in_row as f32 * cw + (in_row as f32 - 1.0) * gap;
+        let grid_h = rows as f32 * ch + (rows as f32 - 1.0) * gap;
+        let cx = (w - row_w) / 2.0 + col as f32 * (cw + gap) + cw / 2.0;
+        let cy = (h - grid_h) / 2.0 + row as f32 * (ch + gap) + ch / 2.0;
+        blit_turned(&mut px, &thumb, cx, cy, tw, th, 0.0);
+    }
+    px.mask(|x, y| (0.5 - round_box(x, y, w / 2.0, h / 2.0, w / 2.0, h / 2.0, radius, 0.0)).clamp(0.0, 1.0));
+    px
+}
+
 /// Lays `src` over `dst` centred on (cx, cy), `w`×`h` pixels, turned
 /// `angle` radians, with a soft shadow below it.
 pub fn blit_turned(dst: &mut Pixels, src: &Pixels, cx: f32, cy: f32, w: f32, h: f32, angle: f32) {

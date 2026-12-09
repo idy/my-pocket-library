@@ -4,6 +4,7 @@ use super::canvas::{self as cv, alpha, Canvas};
 use super::covers::Covers;
 use super::gfx::Target;
 use super::input::{Button, Controls};
+use super::profile;
 use super::text::Text;
 use super::{browse, playback, reader, transcript, video, widgets};
 use raylib_sys as ffi;
@@ -15,7 +16,7 @@ use shelf::online::{self, Downloads, Failure, Status, Task};
 use shelf::pdf::{Renderer, Reply};
 use shelf::power::{Hold, Power, PowerEvent};
 use shelf::progress::{Event, Progress};
-use shelf::settings::Settings;
+use shelf::settings::{Folder, Settings};
 use shelf::volume::Volume;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -41,10 +42,15 @@ pub trait Screen {
     fn dark(&self) -> bool {
         false
     }
+    /// Whether a text field is open, so desktop keys type characters instead
+    /// of triggering Gizlet buttons.
+    fn text_mode(&self) -> bool {
+        false
+    }
     /// Paints the screen's own off-screen pictures before the frame is
     /// drawn, since drawing into a picture cannot happen while drawing
-    /// into another. `scale` is pixels per logical unit.
-    fn prepare(&mut self, _ctx: &mut Ctx, _scale: f32) {}
+    /// into another. `px_scale` is physical pixels per logical unit.
+    fn prepare(&mut self, _ctx: &mut Ctx, _c: &Canvas) {}
 }
 
 pub struct Ctx {
@@ -77,27 +83,36 @@ pub struct Ctx {
     toast: Option<(String, f64)>,
     volume_until: f64,
     tf2_checked: f64,
+    tf2_probe: Option<mpsc::Receiver<Option<PathBuf>>>,
 }
 
 impl Ctx {
-    fn new(scale: f32) -> Ctx {
+    fn new(px_scale: f32) -> Ctx {
         let save = shelf::save_dir();
         let settings = Settings::load(&save);
         let progress = Progress::open(&save).unwrap_or_else(|e| {
             eprintln!("shelf: cannot open progress in {}: {e}", save.display());
             std::process::exit(1);
         });
+        let tf2 = shelf::places::detect_tf2();
+        // On desktop platforms (macOS / Windows) with no TF2 card and no custom
+        // folder yet, create a ready-to-use library folder inside the save dir
+        // so first launch syncs the online catalogue immediately.
+        #[cfg(not(target_os = "linux"))]
+        if settings.folder == Folder::Tf2 && tf2.is_none() {
+            let _ = std::fs::create_dir_all(save.join("library"));
+        }
         let mut ctx = Ctx {
-            text: Text::new(scale, &all_texts()),
+            text: Text::new(px_scale, &all_texts()),
             input: Controls::new(),
             dt: 0.0,
             time: 0.0,
             index: Index::load(&save),
-            covers: Covers::new(&save, scale),
+            covers: Covers::new(&save, px_scale),
             progress,
             settings,
             save,
-            tf2: shelf::places::detect_tf2(),
+            tf2,
             renderer: Renderer::start(),
             power: Power::new(),
             volume: Volume::detect(),
@@ -113,23 +128,79 @@ impl Ctx {
             toast: None,
             volume_until: 0.0,
             tf2_checked: 0.0,
+            tf2_probe: None,
         };
         if !ctx.volume.system() {
             ctx.player_volume = ctx.volume.level() as f64;
         }
+        ctx.seed_index_titles();
         ctx.start_scan(Scan::Quick);
-        ctx.sync_first_time();
+        let offline_run = std::env::var_os("SHELF_CAPTURE").is_some()
+            || std::env::var_os("SHELF_PROFILE_FRAMES").is_some();
+        if !offline_run {
+            ctx.sync_first_time();
+        }
         ctx
+    }
+
+    /// Whether desktop is using its built-in default library folder under the
+    /// profile's save directory.
+    pub fn using_local_default(&self) -> bool {
+        #[cfg(not(target_os = "linux"))]
+        {
+            self.settings.folder == Folder::Tf2 && self.tf2.is_none()
+        }
+        #[cfg(target_os = "linux")]
+        {
+            false
+        }
     }
 
     /// The library folder, when one is chosen and present.
     pub fn root(&self) -> Option<PathBuf> {
-        self.settings.root(self.tf2.as_deref())
+        if let Some(root) = self.settings.root(self.tf2.as_deref()) {
+            return Some(root);
+        }
+        if self.using_local_default() {
+            let local = self.save.join("library");
+            if local.is_dir() {
+                return Some(local);
+            }
+        }
+        None
     }
 
     /// Whether the library folder is there to read.
     pub fn online(&self) -> bool {
         self.root().is_some_and(|r| r.is_dir())
+    }
+
+    /// Pre-seeds font atlases with folder and item titles from the library
+    /// index so scrolling a CJK shelf never stalls mid-frame on atlas rebuilds.
+    fn seed_index_titles(&self) {
+        let mut seed = String::new();
+        let lang = shelf::i18n::code();
+        for (path, dir) in &self.index.dirs {
+            if let Some(t) = dir.title(lang) {
+                seed.push_str(t);
+            }
+            if let Some(d) = dir.description(lang) {
+                seed.push_str(d);
+            }
+            seed.push_str(path.rsplit('/').next().unwrap_or(path));
+            if seed.len() > 8192 {
+                break;
+            }
+        }
+        for e in self.index.present().take(120) {
+            seed.push_str(&e.title);
+            if seed.len() > 16384 {
+                break;
+            }
+        }
+        if !seed.is_empty() {
+            self.text.need(&seed);
+        }
     }
 
     pub fn start_scan(&mut self, mode: Scan) {
@@ -164,9 +235,37 @@ impl Ctx {
             }
             self.index = index;
             self.index_generation += 1;
+            self.seed_index_titles();
         }
         if std::mem::take(&mut self.rescan) {
             self.start_scan(Scan::Quick);
+        }
+    }
+
+    /// Checks for TF2 card insertion/removal off the main thread on Linux so
+    /// `/proc/self/mountinfo` and `/sys` I/O never hitch frames.
+    fn poll_tf2(&mut self) {
+        if let Some(rx) = &self.tf2_probe {
+            if let Ok(found) = rx.try_recv() {
+                self.tf2_probe = None;
+                let was_online = self.online();
+                self.tf2 = found;
+                if self.online() && !was_online {
+                    self.start_scan(Scan::Quick);
+                    self.sync_first_time();
+                }
+            }
+        }
+        if self.tf2_probe.is_none() && self.time - self.tf2_checked > 5.0 {
+            self.tf2_checked = self.time;
+            #[cfg(target_os = "linux")]
+            {
+                let (tx, rx) = mpsc::channel();
+                std::thread::spawn(move || {
+                    let _ = tx.send(shelf::places::detect_tf2());
+                });
+                self.tf2_probe = Some(rx);
+            }
         }
     }
 
@@ -301,6 +400,7 @@ fn all_texts() -> String {
         "lock_after",
         "library_folder",
         "tf2_card",
+        "local_library",
         "home_folder",
         "quick_scan",
         "full_scan",
@@ -379,10 +479,11 @@ const VOLUME_SECONDS: f64 = 1.5;
 const MOVE_SECONDS: f64 = 0.36;
 
 /// The background every lit screen is drawn on: a soft glow above the
-/// middle, fading into the dark base.
+/// middle, fading into the dark base, edge-to-edge on any screen aspect ratio.
 pub fn background(c: &Canvas) {
-    c.fill(0.0, 0.0, cv::W, cv::H, 0.0, cv::BG_BASE);
-    c.circle_gradient(cv::W / 2.0, cv::H * 0.3, 440.0, cv::BG_GLOW, cv::BG_BASE);
+    c.fill(0.0, 0.0, c.w(), c.h(), 0.0, cv::BG_BASE);
+    let r = c.w().max(c.h()) * 0.72;
+    c.circle_gradient(c.w() / 2.0, c.h() * 0.3, r, cv::BG_GLOW, cv::BG_BASE);
 }
 
 /// A screen coming in over the one below (`push`), or going away from it.
@@ -404,14 +505,15 @@ pub struct App {
 
 impl App {
     pub fn new() -> App {
-        let scale = Canvas::now().scale();
-        let ctx = Ctx::new(scale);
+        let c = Canvas::now();
+        let ctx = Ctx::new(c.px_scale());
         App { ctx, stack: vec![Box::new(browse::Browse::home())], moving: None, front: None }
     }
 
     /// A target the size of the screen, made again when the window changed.
     fn target(slot: &mut Option<Target>, c: &Canvas) -> Target {
-        let (w, h) = ((cv::W * c.scale()).round() as i32, (cv::H * c.scale()).round() as i32);
+        let s = c.px_scale();
+        let (w, h) = ((c.w() * s).round().max(1.0) as i32, (c.h() * s).round().max(1.0) as i32);
         match slot.take() {
             Some(t) if t.width() == w && t.height() == h => t,
             _ => Target::new(w as u32, h as u32),
@@ -419,8 +521,8 @@ impl App {
     }
 
     /// Draws `screen` on its background into `target`.
-    fn paint(ctx: &mut Ctx, screen: &mut dyn Screen, target: &mut Target, scale: f32) {
-        let tc = Canvas::for_target(scale);
+    fn paint(ctx: &mut Ctx, screen: &mut dyn Screen, target: &mut Target, c: &Canvas) {
+        let tc = Canvas::for_target(c.w(), c.h(), c.px_scale());
         target.paint(cv::BLACK, || {
             background(&tc);
             screen.draw(ctx, &tc);
@@ -429,22 +531,17 @@ impl App {
 
     /// One frame. False to quit.
     pub fn frame(&mut self) -> bool {
+        let c = Canvas::now();
+        let text_mode = self.stack.last().is_some_and(|s| s.text_mode());
         let ctx = &mut self.ctx;
-        ctx.text.resize(Canvas::now().scale());
+        ctx.text.resize(c.px_scale());
+        ctx.covers.resize(c.px_scale());
         ctx.dt = unsafe { ffi::GetFrameTime() }.min(0.1);
         ctx.time = unsafe { ffi::GetTime() };
-        ctx.input.poll(ctx.dt, ctx.time);
+        ctx.input.poll(ctx.dt, ctx.time, text_mode);
         ctx.poll_scan();
         ctx.poll_downloads();
-        if ctx.time - ctx.tf2_checked > 5.0 {
-            ctx.tf2_checked = ctx.time;
-            let was_online = ctx.online();
-            ctx.tf2 = shelf::places::detect_tf2();
-            if ctx.online() && !was_online {
-                ctx.start_scan(Scan::Quick);
-                ctx.sync_first_time();
-            }
-        }
+        ctx.poll_tf2();
         ctx.replies = ctx.renderer.replies();
         let mut replies = std::mem::take(&mut ctx.replies);
         ctx.covers.update(&mut replies);
@@ -480,8 +577,8 @@ impl App {
                 } else {
                     let c = Canvas::now();
                     let mut target = Self::target(&mut None, &c);
-                    old.prepare(&mut self.ctx, c.scale());
-                    Self::paint(&mut self.ctx, old.as_mut(), &mut target, c.scale());
+                    old.prepare(&mut self.ctx, &c);
+                    Self::paint(&mut self.ctx, old.as_mut(), &mut target, &c);
                     Some(target)
                 };
                 old.close(&mut self.ctx);
@@ -514,7 +611,7 @@ impl App {
         let n = self.stack.len();
         let shown = if self.moving.is_some() && n >= 2 { n - 2 } else { n.saturating_sub(1) };
         for screen in &mut self.stack[shown..] {
-            screen.prepare(&mut self.ctx, c.scale());
+            screen.prepare(&mut self.ctx, &c);
         }
         let t = self.moving.as_ref().map_or(1.0, |m| ((self.ctx.time - m.start) / MOVE_SECONDS) as f32);
         if t >= 1.0 || dark {
@@ -524,14 +621,14 @@ impl App {
         if pushing {
             let mut front = Self::target(&mut self.front, &c);
             if let Some(top) = self.stack.last_mut() {
-                Self::paint(&mut self.ctx, top.as_mut(), &mut front, c.scale());
+                Self::paint(&mut self.ctx, top.as_mut(), &mut front, &c);
             }
             self.front = Some(front);
         }
         let ctx = &mut self.ctx;
         unsafe {
             ffi::BeginDrawing();
-            ffi::ClearBackground(cv::BLACK);
+            ffi::ClearBackground(if dark { cv::BLACK } else { cv::BG_BASE });
         }
         match &self.moving {
             _ if dark => {
@@ -547,12 +644,12 @@ impl App {
                     (n - 1, 1.0 - e, lerp(1.0, 0.9, e), lerp(0.0, -9.0, e), m.gone.as_ref())
                 };
                 background(&c);
-                let back = c.zoomed(lerp(1.0, 1.06, shown), cv::W / 2.0, cv::H / 2.0, 0.0);
+                let back = c.zoomed(lerp(1.0, 1.06, shown), c.w() / 2.0, c.h() / 2.0, 0.0);
                 self.stack[behind].draw(ctx, &back);
-                c.fill(0.0, 0.0, cv::W, cv::H, 0.0, alpha(cv::BLACK, 0.5 * shown));
+                c.fill(0.0, 0.0, c.w(), c.h(), 0.0, alpha(cv::BLACK, 0.5 * shown));
                 if let Some(front) = front {
                     let tint = alpha(cv::WHITE, shown);
-                    c.turned(&front.rt.texture, cv::W / 2.0, cv::H / 2.0, cv::W * k, cv::H * k, turn, tint, true);
+                    c.turned(&front.rt.texture, c.w() / 2.0, c.h() / 2.0, c.w() * k, c.h() * k, turn, tint, true);
                 }
             }
             None => {
@@ -574,8 +671,17 @@ impl App {
                 }
             }
         }
+        profile::note_flush();
         unsafe { ffi::EndDrawing() };
         unsafe { ffi::SetTargetFPS(if dark { 15 } else { 60 }) };
+    }
+
+    pub fn fixed_textures(&self) -> usize {
+        self.ctx.covers.fixed_count()
+    }
+
+    pub fn script_done(&self) -> bool {
+        self.ctx.input.script_end().is_none_or(|end| self.ctx.time > end + 0.5)
     }
 
     pub fn close(&mut self) {

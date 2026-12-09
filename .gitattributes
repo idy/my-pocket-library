@@ -1,0 +1,9 @@
+*.png binary
+*.jpg binary
+*.ttf binary
+*.pdf binary
+*.mp3 binary
+*.m4a binary
+*.mp4 binary
+*.sh text eol=lf
+scripts/zig-cc text eol=lf

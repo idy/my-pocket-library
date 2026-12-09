@@ -22,7 +22,7 @@ pub mod settings;
 pub mod srt;
 pub mod volume;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Where My Pocket Library keeps the profile's files: `GIZLET_SAVE_DIR`, or `./save`.
 pub fn save_dir() -> PathBuf {
@@ -32,4 +32,29 @@ pub fn save_dir() -> PathBuf {
 /// Seconds since the Unix epoch.
 pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+/// Replaces `to` with `from` atomically where the OS supports it. Unlike
+/// `std::fs::rename`, this overwrites an existing destination file on Windows.
+pub fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
+        const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
+        extern "system" {
+            fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
+        }
+        let src: Vec<u16> = from.as_os_str().encode_wide().chain(Some(0)).collect();
+        let dst: Vec<u16> = to.as_os_str().encode_wide().chain(Some(0)).collect();
+        let ok = unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) };
+        if ok != 0 {
+            return Ok(());
+        }
+        return Err(std::io::Error::last_os_error());
+    }
+    #[cfg(not(windows))]
+    {
+        std::fs::rename(from, to)
+    }
 }

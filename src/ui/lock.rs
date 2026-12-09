@@ -25,6 +25,7 @@ pub struct Lock {
     /// The unlock ring, 0–1.
     ring: f32,
     now: f64,
+    #[cfg(feature = "gizlet-os")]
     warned: bool,
 }
 
@@ -33,10 +34,13 @@ impl Lock {
         self.locked = true;
         self.wake_until = 0.0;
         self.ring = 0.0;
+        #[cfg(feature = "gizlet-os")]
         if !ctx.power.available() && !self.warned {
             self.warned = true;
             ctx.toast(t("no_power"));
         }
+        #[cfg(not(feature = "gizlet-os"))]
+        let _ = ctx;
     }
 
     /// Follows the controls; true while locked, when the screen must not act
@@ -92,29 +96,31 @@ impl Lock {
         if !self.locked || self.dark() {
             return;
         }
-        c.fill(0.0, 0.0, cv::W, cv::H, 0.0, cv::rgb(0x0b0c0f));
+        c.fill(0.0, 0.0, c.w(), c.h(), 0.0, cv::rgb(0x0b0c0f));
         // Lit by a press: everything rises in, and the hint nudges once.
         let lit = (WAKE_SECONDS - (self.wake_until - self.now)) as f32;
         let e = ease_out_cubic(lit / 0.35);
         let dy = (1.0 - e) * 18.0;
+        let cx = c.w() / 2.0;
+        let cy = c.h() * 0.52;
+        let max_w = (c.w() - 60.0).min(680.0);
         ctx.text.need(title);
         ctx.text.need(detail);
-        let title = ctx.text.fit(Face::Title, title, 28.0, 580.0);
-        c.text_center(&ctx.text, Face::Title, &title, cv::W / 2.0, 82.0 + dy, 28.0, alpha(cv::TEXT, e));
-        let detail = ctx.text.fit(Face::Body, detail, 22.0, 580.0);
-        c.text_center(&ctx.text, Face::Body, &detail, cv::W / 2.0, 122.0 + dy, 22.0, alpha(cv::SUB, e));
-        let (cx, cy) = (cv::W / 2.0, 248.0);
+        let title = ctx.text.fit(Face::Title, title, 28.0, max_w);
+        let detail = ctx.text.fit(Face::Body, detail, 22.0, max_w);
         let breathe = 1.0 + 0.04 * (self.now as f32 * 3.0).sin() * (1.0 - self.ring);
         let pop = 1.0 + 0.08 * self.ring;
         c.ring(cx, cy, 58.0, 68.0, 0.0, 360.0, alpha(cv::WHITE, 0.12 * e));
         if self.ring > 0.0 {
-            c.ring(cx, cy, 58.0, 68.0, -90.0, -90.0 + 360.0 * self.ring, cv::SUCCESS);
+            c.ring_capped(cx, cy, 58.0, 68.0, -90.0, -90.0 + 360.0 * self.ring, cv::SUCCESS);
         }
         let r = 46.0 * breathe * pop * lerp(0.7, 1.0, ease_out_back(lit / 0.4));
         c.circle(cx, cy, r, if self.ring > 0.0 { cv::SUCCESS } else { cv::rgb(0x2f9e6f) });
+        c.text_center(&ctx.text, Face::Title, &title, cx, cy - 166.0 + dy, 28.0, alpha(cv::TEXT, e));
+        c.text_center(&ctx.text, Face::Body, &detail, cx, cy - 126.0 + dy, 22.0, alpha(cv::SUB, e));
         c.text_center(&ctx.text, Face::Title, "A", cx, cy + 1.0, 46.0 * pop, cv::ON_ACCENT);
         let wiggle = (lit * 18.0).sin() * 6.0 * (1.0 - (lit / 0.6).clamp(0.0, 1.0));
-        c.text_center(&ctx.text, Face::Bold, t("unlock_hint"), cv::W / 2.0 + wiggle, 360.0, 30.0, alpha(cv::TEXT, e));
-        c.text_center(&ctx.text, Face::Body, t("locked"), cv::W / 2.0, 404.0, 20.0, alpha(cv::FAINT, e));
+        c.text_center(&ctx.text, Face::Bold, t("unlock_hint"), cx + wiggle, cy + 112.0, 30.0, alpha(cv::TEXT, e));
+        c.text_center(&ctx.text, Face::Body, t("locked"), cx, cy + 156.0, 20.0, alpha(cv::FAINT, e));
     }
 }

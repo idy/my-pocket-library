@@ -120,12 +120,15 @@ impl Power {
     /// gizlet-power directly as the Launcher's Sleep does.
     pub fn sleep_now(&mut self) {
         if !self.send("sleep") {
-            let _ = std::process::Command::new("systemctl")
-                .args(["kill", "--kill-whom=main", "--signal=SIGUSR1", "gizlet-power.service"])
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
+            #[cfg(target_os = "linux")]
+            {
+                let _ = std::process::Command::new("systemctl")
+                    .args(["kill", "--kill-whom=main", "--signal=SIGUSR1", "gizlet-power.service"])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status();
+            }
         }
     }
 

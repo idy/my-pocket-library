@@ -66,27 +66,45 @@ impl Screen for Episodes {
         widgets::title(ctx, c, &self.entry.title.clone(), "");
         let record = ctx.progress.get(&self.entry.id).cloned();
         let (top, row) = (76.0, 58.0);
+        let vis_rows = (((c.h() - top - 56.0) / row).floor() as usize).max(4);
+        self.list.set_rows(vis_rows);
         let n = self.entry.videos.len();
-        c.clip(0.0, 62.0, cv::W, 362.0);
+        let has_scroll = n > vis_rows;
+        let (x, mut w) = c.column(860.0, 16.0);
+        if has_scroll {
+            w -= 10.0;
+        }
+        let clip_h = (c.h() - 62.0 - 56.0).max(row);
+        c.clip(x - 8.0, 62.0, w + 16.0, clip_h);
         let hy = self.list.bar_y(top, row);
-        c.fill(16.0, hy, cv::W - 32.0, row - 6.0, 16.0, alpha(cv::SURFACE_HI, 0.92));
-        widgets::focus_ring(ctx, c, 16.0, hy, cv::W - 32.0, row - 6.0, 16.0, 1.0);
-        for k in self.list.visible(n) {
+        // Pass 1: focus fill + video icons.
+        c.fill(x, hy, w, row - 6.0, 16.0, alpha(cv::SURFACE_HI, 0.92));
+        let vis = self.list.visible(n);
+        let tint = widgets::tint(&self.entry.id);
+        for k in vis.clone() {
+            let cy = self.list.y(k, top, row) + (row - 6.0) / 2.0;
+            widgets::kind_icon(c, shelf::library::Kind::Video, x + 34.0, cy, 32.0, tint);
+        }
+        // Pass 2: SDF focus ring.
+        widgets::focus_ring(ctx, c, x, hy, w, row - 6.0, 16.0, 1.0);
+        // Pass 3: all episode titles and timestamps in one font batch.
+        for k in vis {
             let v = &self.entry.videos[k];
-            let y = self.list.y(k, top, row);
-            let cy = y + (row - 6.0) / 2.0;
-            widgets::kind_icon(c, shelf::library::Kind::Video, 50.0, cy, 32.0, widgets::tint(&self.entry.id));
+            let cy = self.list.y(k, top, row) + (row - 6.0) / 2.0;
             let name = title_of(v);
             ctx.text.need(&name);
-            let name = ctx.text.fit(Face::Body, &name, 22.0, 430.0);
-            c.text_mid(&ctx.text, Face::Body, &name, 84.0, cy, 22.0, cv::TEXT);
+            let name = ctx.text.fit(Face::Body, &name, 22.0, w - 160.0);
+            c.text_mid(&ctx.text, Face::Body, &name, x + 68.0, cy, 22.0, cv::TEXT);
             let id = self.entry.file_id(v);
             if let Some(r) = record.as_ref().filter(|r| r.pos.track.as_deref() == id && id.is_some()) {
                 let s = clock(r.pos.sec.unwrap_or(0.0));
-                c.text_right(&ctx.text, Face::Body, &s, cv::W - 38.0, cy, 20.0, cv::ACCENT_HI);
+                c.text_right(&ctx.text, Face::Body, &s, x + w - 22.0, cy, 20.0, cv::ACCENT_HI);
             }
         }
         c.unclip();
+        if has_scroll {
+            widgets::scrollbar(c, x + w + 6.0, top, clip_h - 18.0, self.list.scroll_pos(), vis_rows, n, 1.0);
+        }
         widgets::hints(ctx, c, &[("A", t("play")), ("Y", t("listen")), ("B", t("back"))]);
     }
 }
@@ -225,25 +243,26 @@ impl Screen for VideoScreen {
     }
 
     fn draw(&mut self, ctx: &mut Ctx, c: &Canvas) {
-        c.fill(0.0, 0.0, cv::W, cv::H, 0.0, cv::BLACK);
+        c.fill(0.0, 0.0, c.w(), c.h(), 0.0, cv::BLACK);
         if let Some(tex) = &self.texture {
-            c.texture_fit(tex, 0.0, 0.0, cv::W, cv::H, cv::WHITE);
+            c.texture_fit(tex, 0.0, 0.0, c.w(), c.h(), cv::WHITE);
         }
         let playing = self.playing();
         let show = if playing { (((self.overlay_until - ctx.time) / 0.3) as f32).clamp(0.0, 1.0) } else { 1.0 };
         if show > 0.0 {
             let (sec, dur) = self.player.as_ref().map_or((0.0, None), |p| (p.position(), p.duration()));
-            c.gradient_v(0.0, 0.0, cv::W, 76.0, alpha(cv::BLACK, 0.78 * show), alpha(cv::BLACK, 0.0));
-            c.gradient_v(0.0, 350.0, cv::W, 130.0, alpha(cv::BLACK, 0.0), alpha(cv::BLACK, 0.82 * show));
+            c.gradient_v(0.0, 0.0, c.w(), 76.0, alpha(cv::BLACK, 0.78 * show), alpha(cv::BLACK, 0.0));
+            c.gradient_v(0.0, c.h() - 130.0, c.w(), 130.0, alpha(cv::BLACK, 0.0), alpha(cv::BLACK, 0.82 * show));
             let name = title_of(&self.entry.videos[self.index]);
             ctx.text.need(&name);
-            let name = ctx.text.fit(Face::Bold, &name, 22.0, cv::W - 48.0);
+            let name = ctx.text.fit(Face::Bold, &name, 22.0, c.w() - 48.0);
             c.text_mid(&ctx.text, Face::Bold, &name, 24.0, 30.0, 22.0, alpha(cv::TEXT, show));
-            widgets::play_icon(c, 38.0, 400.0, 24.0, playing, alpha(cv::TEXT, show));
+            let bar_cy = c.h() - 80.0;
+            widgets::play_icon(c, 38.0, bar_cy, 24.0, playing, alpha(cv::TEXT, show));
             let times = format!("{} / {}", clock(sec), dur.map_or("--:--".into(), clock));
-            let left = c.text_right(&ctx.text, Face::Body, &times, cv::W - 24.0, 400.0, 20.0, alpha(cv::SUB, show));
+            let left = c.text_right(&ctx.text, Face::Body, &times, c.w() - 24.0, bar_cy, 20.0, alpha(cv::SUB, show));
             let frac = dur.map_or(0.0, |d| (sec / d) as f32);
-            widgets::bar(c, 66.0, 396.0, left - 18.0 - 66.0, 8.0, frac, alpha(cv::ACCENT, show));
+            widgets::bar(c, 66.0, bar_cy - 4.0, left - 18.0 - 66.0, 8.0, frac, alpha(cv::ACCENT, show));
             widgets::hints_faded(
                 ctx,
                 c,
