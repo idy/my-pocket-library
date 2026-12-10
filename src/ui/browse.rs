@@ -946,10 +946,6 @@ impl Browse {
 }
 
 impl Screen for Browse {
-    fn text_mode(&self) -> bool {
-        self.keys.is_some()
-    }
-
     fn update(&mut self, ctx: &mut Ctx) -> Nav {
         let dt = ctx.dt;
         self.age += dt;
