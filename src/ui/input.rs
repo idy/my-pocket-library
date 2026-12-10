@@ -58,11 +58,10 @@ pub struct Controls {
     /// Some button other than volume was pressed this frame, including ones
     /// My Pocket Library does not use.
     any: bool,
-    /// Desktop text input collected while a text field is open (`text_mode`).
+    /// Desktop text input collected while a keyboard is in pure text mode (`!keyboard_is_gamepad`).
     typed: Vec<char>,
     typed_backspace: bool,
     typed_enter: bool,
-    was_text_mode: bool,
     scripted: bool,
     script: Script,
 }
@@ -171,7 +170,6 @@ impl Controls {
             typed: Vec::new(),
             typed_backspace: false,
             typed_enter: false,
-            was_text_mode: false,
             scripted: false,
             script: Script::default(),
         }
@@ -262,10 +260,10 @@ impl Controls {
         }
     }
 
-    /// Reads the controls once per frame. When `text_mode` is true, desktop
-    /// keyboard letters/digits type into [`Controls::typed`] instead of
-    /// triggering mapped Gizlet buttons, while arrows and controllers still work.
-    pub fn poll(&mut self, dt: f32, time: f64, text_mode: bool) {
+    /// Reads the controls once per frame. When `!frame.keyboard_is_gamepad`,
+    /// desktop keyboard letters/digits type into [`Controls::typed`] instead of
+    /// triggering mapped Gizlet buttons; otherwise the character queue is drained.
+    pub fn poll(&mut self, dt: f32, time: f64) {
         let step = dt.max(1e-4);
         self.typed.clear();
         self.typed_backspace = false;
@@ -283,15 +281,14 @@ impl Controls {
             }
             return;
         }
-        let entered_text = text_mode && !self.was_text_mode;
-        self.was_text_mode = text_mode;
+        let frame = self.input.read(time);
         let mut extra_key = false;
         loop {
             let key = unsafe { ffi::GetKeyPressed() };
             if key == 0 {
                 break;
             }
-            if text_mode && !entered_text {
+            if !frame.keyboard_is_gamepad {
                 if key == K::KEY_BACKSPACE as i32 {
                     self.typed_backspace = true;
                 } else if key == K::KEY_ENTER as i32 || key == K::KEY_KP_ENTER as i32 {
@@ -307,7 +304,7 @@ impl Controls {
             if ch == 0 {
                 break;
             }
-            if text_mode && !entered_text {
+            if !frame.keyboard_is_gamepad {
                 if let Some(c) = char::from_u32(ch as u32) {
                     if !c.is_control() {
                         self.typed.push(c);
@@ -315,8 +312,7 @@ impl Controls {
                 }
             }
         }
-        let frame = self.input.read(time, text_mode);
-        let desktop_vol = if text_mode { (false, false) } else { self.desktop_volume() };
+        let desktop_vol = if !frame.keyboard_is_gamepad { (false, false) } else { self.desktop_volume() };
         self.apply_frame(&frame, step, desktop_vol, extra_key);
     }
 

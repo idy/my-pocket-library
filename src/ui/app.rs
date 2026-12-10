@@ -42,11 +42,6 @@ pub trait Screen {
     fn dark(&self) -> bool {
         false
     }
-    /// Whether a text field is open, so desktop keys type characters instead
-    /// of triggering Gizlet buttons.
-    fn text_mode(&self) -> bool {
-        false
-    }
     /// Paints the screen's own off-screen pictures before the frame is
     /// drawn, since drawing into a picture cannot happen while drawing
     /// into another. `px_scale` is physical pixels per logical unit.
@@ -455,13 +450,12 @@ impl App {
     /// One frame. False to quit.
     pub fn frame(&mut self) -> bool {
         let c = Canvas::now();
-        let text_mode = self.stack.last().is_some_and(|s| s.text_mode());
         let ctx = &mut self.ctx;
         ctx.text.resize(c.px_scale());
         ctx.covers.resize(c.px_scale());
         ctx.dt = unsafe { ffi::GetFrameTime() }.min(0.1);
         ctx.time = unsafe { ffi::GetTime() };
-        ctx.input.poll(ctx.dt, ctx.time, text_mode);
+        ctx.input.poll(ctx.dt, ctx.time);
         ctx.poll_scan();
         ctx.poll_downloads();
         ctx.replies = ctx.renderer.replies();
