@@ -1,22 +1,21 @@
-//! The settings: the library folder, updating or rebuilding the library,
-//! updating the online catalogue, when listening turns the screen off, the
-//! bedtime timer and the time spent this day and week.
+//! The settings: updating the online catalogue, rebuilding the library,
+//! when listening turns the screen off, the bedtime timer and the time
+//! spent this day and week.
 
 use super::app::{Ctx, Nav, Screen};
 use super::canvas::{self as cv, alpha, Canvas};
 use super::input::Button;
-use super::picker::Picker;
 use super::text::Face;
 use super::widgets::{self, List};
 use shelf::anim::ease_out_cubic;
 use shelf::i18n::{duration, lang, t};
 use shelf::index::Scan;
-use shelf::settings::{next_choice, Folder, BEDTIME_CHOICES, LOCK_CHOICES};
+use shelf::settings::{next_choice, BEDTIME_CHOICES, LOCK_CHOICES};
 
 const TOP: f32 = 70.0;
 const ROW: f32 = 50.0;
 /// The rows that can be chosen; the last one only shows the time spent.
-const CHOOSABLE: usize = 6;
+const CHOOSABLE: usize = 4;
 
 pub struct Options {
     list: List,
@@ -52,7 +51,8 @@ fn local_offsets(now: i64) -> (i64, i64) {
         extern "system" {
             fn GetLocalTime(st: *mut SystemTime);
         }
-        let mut st = SystemTime { year: 0, month: 0, day_of_week: 0, day: 0, hour: 0, minute: 0, second: 0, milliseconds: 0 };
+        let mut st =
+            SystemTime { year: 0, month: 0, day_of_week: 0, day: 0, hour: 0, minute: 0, second: 0, milliseconds: 0 };
         unsafe { GetLocalTime(&mut st) };
         let today = st.hour as i64 * 3600 + st.minute as i64 * 60 + st.second as i64;
         let weekday = ((st.day_of_week as i64 + 6) % 7) as i64;
@@ -73,30 +73,21 @@ fn study(ctx: &Ctx) -> (f64, f64) {
 
 impl Options {
     pub fn new(ctx: &Ctx) -> Options {
-        Options { list: List::new(7), age: 0.0, study: study(ctx) }
+        Options { list: List::new(5), age: 0.0, study: study(ctx) }
     }
 
     fn rows(&self, ctx: &Ctx) -> Vec<(&'static str, String)> {
-        let folder = match &ctx.settings.folder {
-            Folder::Tf2 => match &ctx.tf2 {
-                Some(_) => t("tf2_card").to_string(),
-                None if ctx.using_local_default() => t("local_library").to_string(),
-                None => format!("{} · {}", t("tf2_card"), t("card_missing")),
-            },
-            Folder::Path(p) => p.display().to_string(),
-        };
         let bedtime = if ctx.settings.bedtime == 0 {
             t("off").to_string()
         } else {
             format!("{} {}", ctx.settings.bedtime, t("minutes"))
         };
         let (today, week) = self.study;
-        let study = format!("{} {} · {} {}", t("today"), duration(lang(), today), t("this_week"), duration(lang(), week));
+        let study =
+            format!("{} {} · {} {}", t("today"), duration(lang(), today), t("this_week"), duration(lang(), week));
         vec![
-            ("library_folder", folder),
-            ("quick_scan", String::new()),
-            ("full_scan", String::new()),
             ("update_catalog", if ctx.dl.syncing() { t("syncing").to_string() } else { String::new() }),
+            ("full_scan", String::new()),
             ("lock_after", format!("{} {}", ctx.settings.lock_after, t("seconds"))),
             ("bedtime", bedtime),
             ("study_time", study),
@@ -124,15 +115,8 @@ impl Screen for Options {
         };
         let activate = i.pressed(Button::A);
         match self.rows(ctx)[self.list.focus].0 {
-            "library_folder" if activate => return Nav::Push(Box::new(Picker::new(ctx))),
-            "quick_scan" | "full_scan" if activate => {
-                let full = self.list.focus == 2;
-                ctx.start_scan(if full { Scan::Full } else { Scan::Quick });
-                if !ctx.online() {
-                    ctx.toast(t("card_missing"));
-                }
-            }
             "update_catalog" if activate => ctx.sync_catalog(),
+            "full_scan" if activate => ctx.start_scan(Scan::Full),
             "lock_after" if step != 0 => {
                 ctx.settings.lock_after = next_choice(&LOCK_CHOICES, ctx.settings.lock_after, step);
                 ctx.save_settings();

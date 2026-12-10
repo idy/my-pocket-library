@@ -256,7 +256,10 @@ pub struct Material {
 pub fn material(text: &str) -> Material {
     let Ok(value) = serde_json::from_str::<serde_json::Value>(text) else { return Material::default() };
     let string = |v: Option<&serde_json::Value>| v.and_then(|v| v.as_str()).map(str::to_string);
-    let tags = value.get("tags").and_then(|t| t.as_array()).map(|a| a.iter().filter_map(|t| t.as_str()).map(str::to_string).collect());
+    let tags = value
+        .get("tags")
+        .and_then(|t| t.as_array())
+        .map(|a| a.iter().filter_map(|t| t.as_str()).map(str::to_string).collect());
     Material {
         title: string(value.get("title")).filter(|t| !t.trim().is_empty()),
         kind: string(value.get("kind")),
@@ -265,73 +268,35 @@ pub fn material(text: &str) -> Material {
     }
 }
 
-/// A folder's `.pocket-dir.json`.
+pub use my_pocket_core::catalog::{Empty, Pack, RemoteFile};
+
+/// MPL-specific extra metadata stored inside `.pocket-dir.json`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Dir {
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub id: String,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub kind: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub order: Option<i64>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub title: BTreeMap<String, String>,
+pub struct DirExtra {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub description: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub language: Option<String>,
-    /// For an online album: its episodes, its pack, and its edition, which
-    /// changes whenever an episode does.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub episodes: Vec<Episode>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pack: Option<Pack>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub edition: Option<String>,
 }
+
+/// A folder's `.pocket-dir.json`.
+pub type Dir = my_pocket_core::catalog::Dir<DirExtra, Empty>;
 
 /// One episode of an online album: its folder's name, title and files.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Episode {
-    pub dir: String,
-    #[serde(default)]
-    pub title: String,
-    pub files: Vec<RemoteFile>,
-}
+pub type Episode = my_pocket_core::catalog::Episode<Empty>;
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct RemoteFile {
-    pub name: String,
-    pub url: String,
-    pub sha256: String,
-    pub size: u64,
-}
-
-/// An album's episodes in one `tar.gz`.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Pack {
-    pub url: String,
-    pub sha256: String,
-    pub size: u64,
-    /// What its episodes take once unpacked.
-    #[serde(default)]
-    pub installed_size: u64,
-}
-
-impl Episode {
-    pub fn size(&self) -> u64 {
-        self.files.iter().fold(0u64, |total, file| total.saturating_add(file.size))
-    }
-}
-
-impl Dir {
+/// Convenience localized getters on [`Dir`].
+pub trait DirExt {
     /// The folder's title in `lang` (`zh`, `en`), else English, else any.
-    pub fn title(&self, lang: &str) -> Option<&str> {
+    fn title(&self, lang: &str) -> Option<&str>;
+    fn description(&self, lang: &str) -> Option<&str>;
+}
+
+impl DirExt for Dir {
+    fn title(&self, lang: &str) -> Option<&str> {
         pick(&self.title, lang)
     }
 
-    pub fn description(&self, lang: &str) -> Option<&str> {
-        pick(&self.description, lang)
+    fn description(&self, lang: &str) -> Option<&str> {
+        pick(&self.extra.description, lang)
     }
 }
 

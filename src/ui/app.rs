@@ -11,12 +11,12 @@ use raylib_sys as ffi;
 use shelf::anim::{ease_out_cubic, lerp};
 use shelf::i18n::{size, t};
 use shelf::index::{Index, Scan, ScanError};
-use shelf::library::Kind;
+use shelf::library::{DirExt, Kind};
 use shelf::online::{self, Downloads, Failure, Status, Task};
 use shelf::pdf::{Renderer, Reply};
 use shelf::power::{Hold, Power, PowerEvent};
 use shelf::progress::{Event, Progress};
-use shelf::settings::{Folder, Settings};
+use shelf::settings::Settings;
 use shelf::volume::Volume;
 use std::path::PathBuf;
 use std::sync::mpsc;
@@ -60,7 +60,6 @@ pub struct Ctx {
     pub time: f64,
     pub save: PathBuf,
     pub settings: Settings,
-    pub tf2: Option<PathBuf>,
     pub index: Index,
     pub progress: Progress,
     pub renderer: Renderer,
@@ -82,8 +81,6 @@ pub struct Ctx {
     pub dl: Status,
     toast: Option<(String, f64)>,
     volume_until: f64,
-    tf2_checked: f64,
-    tf2_probe: Option<mpsc::Receiver<Option<PathBuf>>>,
 }
 
 impl Ctx {
@@ -94,13 +91,8 @@ impl Ctx {
             eprintln!("shelf: cannot open progress in {}: {e}", save.display());
             std::process::exit(1);
         });
-        let tf2 = shelf::places::detect_tf2();
-        // On desktop platforms (macOS / Windows) with no TF2 card and no custom
-        // folder yet, create a ready-to-use library folder inside the save dir
-        // so first launch syncs the online catalogue immediately.
-        #[cfg(not(target_os = "linux"))]
-        if settings.folder == Folder::Tf2 && tf2.is_none() {
-            let _ = std::fs::create_dir_all(save.join("library"));
+        if let Err(e) = my_pocket_core::ensure_library_root(&save, None) {
+            eprintln!("shelf: cannot create library folder in {}: {e}", save.display());
         }
         let mut ctx = Ctx {
             text: Text::new(px_scale, &all_texts()),
@@ -112,7 +104,6 @@ impl Ctx {
             progress,
             settings,
             save,
-            tf2,
             renderer: Renderer::start(),
             power: Power::new(),
             volume: Volume::detect(),
@@ -123,56 +114,27 @@ impl Ctx {
             scan_mode: None,
             rescan: false,
             index_generation: 0,
-            downloads: Downloads::start(),
+            downloads: online::start_downloads(),
             dl: Status::default(),
             toast: None,
             volume_until: 0.0,
-            tf2_checked: 0.0,
-            tf2_probe: None,
         };
         if !ctx.volume.system() {
             ctx.player_volume = ctx.volume.level() as f64;
         }
         ctx.seed_index_titles();
         ctx.start_scan(Scan::Quick);
-        let offline_run = std::env::var_os("SHELF_CAPTURE").is_some()
-            || std::env::var_os("SHELF_PROFILE_FRAMES").is_some();
+        let offline_run =
+            std::env::var_os("SHELF_CAPTURE").is_some() || std::env::var_os("SHELF_PROFILE_FRAMES").is_some();
         if !offline_run {
             ctx.sync_first_time();
         }
         ctx
     }
 
-    /// Whether desktop is using its built-in default library folder under the
-    /// profile's save directory.
-    pub fn using_local_default(&self) -> bool {
-        #[cfg(not(target_os = "linux"))]
-        {
-            self.settings.folder == Folder::Tf2 && self.tf2.is_none()
-        }
-        #[cfg(target_os = "linux")]
-        {
-            false
-        }
-    }
-
-    /// The library folder, when one is chosen and present.
-    pub fn root(&self) -> Option<PathBuf> {
-        if let Some(root) = self.settings.root(self.tf2.as_deref()) {
-            return Some(root);
-        }
-        if self.using_local_default() {
-            let local = self.save.join("library");
-            if local.is_dir() {
-                return Some(local);
-            }
-        }
-        None
-    }
-
-    /// Whether the library folder is there to read.
-    pub fn online(&self) -> bool {
-        self.root().is_some_and(|r| r.is_dir())
+    /// The library folder, always under `$GIZLET_SAVE_DIR/library`.
+    pub fn root(&self) -> PathBuf {
+        shelf::library_root(&self.save)
     }
 
     /// Pre-seeds font atlases with folder and item titles from the library
@@ -208,7 +170,7 @@ impl Ctx {
             self.rescan = true;
             return;
         }
-        let Some(root) = self.root() else { return };
+        let root = self.root();
         let (tx, rx) = mpsc::channel();
         let index = self.index.clone();
         std::thread::spawn(move || {
@@ -242,46 +204,18 @@ impl Ctx {
         }
     }
 
-    /// Checks for TF2 card insertion/removal off the main thread on Linux so
-    /// `/proc/self/mountinfo` and `/sys` I/O never hitch frames.
-    fn poll_tf2(&mut self) {
-        if let Some(rx) = &self.tf2_probe {
-            if let Ok(found) = rx.try_recv() {
-                self.tf2_probe = None;
-                let was_online = self.online();
-                self.tf2 = found;
-                if self.online() && !was_online {
-                    self.start_scan(Scan::Quick);
-                    self.sync_first_time();
-                }
-            }
-        }
-        if self.tf2_probe.is_none() && self.time - self.tf2_checked > 5.0 {
-            self.tf2_checked = self.time;
-            #[cfg(target_os = "linux")]
-            {
-                let (tx, rx) = mpsc::channel();
-                std::thread::spawn(move || {
-                    let _ = tx.send(shelf::places::detect_tf2());
-                });
-                self.tf2_probe = Some(rx);
-            }
-        }
-    }
-
     /// Syncs the online catalogue into the library folder.
     pub fn sync_catalog(&mut self) {
-        let Some(root) = self.root().filter(|r| r.is_dir()) else {
-            self.toast(t("card_missing"));
-            return;
-        };
+        let root = self.root();
+        let _ = std::fs::create_dir_all(&root);
         let url = online::catalog_url(self.settings.catalog.as_deref());
         self.downloads.push(Task::Sync { url, root });
     }
 
     /// Syncs once on a library folder that never was.
     fn sync_first_time(&mut self) {
-        if self.root().is_some_and(|r| r.is_dir() && online::never_synced(&r)) {
+        let root = self.root();
+        if online::never_synced(&root) {
             self.sync_catalog();
         }
     }
@@ -290,8 +224,8 @@ impl Ctx {
     fn poll_downloads(&mut self) {
         let status = self.downloads.status();
         let changed = status.finished != self.dl.finished || status.settled != self.dl.settled;
-        let synced = self.dl.syncing() && !status.syncing();
-        for failure in &status.failures {
+        let synced = status.synced != self.dl.synced;
+        for (_, failure) in &status.failures {
             let text = match failure {
                 Failure::Network(_) => t("net_failed").to_string(),
                 Failure::NoSpace(short) => format!("{} {}", t("no_space"), size(*short)),
@@ -300,7 +234,7 @@ impl Ctx {
             eprintln!("shelf: download: {failure:?}");
             self.toast(text);
         }
-        if synced && status.failures.is_empty() {
+        if synced {
             self.toast(t("synced"));
         }
         self.dl = status;
@@ -320,7 +254,7 @@ impl Ctx {
     }
 
     pub fn entry_path(&self, entry: &shelf::index::Entry, file: &str) -> Option<PathBuf> {
-        Some(entry.dir(&self.root()?).join(file))
+        Some(entry.dir(&self.root()).join(file))
     }
 
     pub fn save_settings(&mut self) {
@@ -365,9 +299,6 @@ fn all_texts() -> String {
         "episodes",
         "empty",
         "empty_hint",
-        "offline",
-        "offline_hint",
-        "no_folder",
         "scanning",
         "missing",
         "finished",
@@ -398,18 +329,10 @@ fn all_texts() -> String {
         "minutes",
         "seconds",
         "lock_after",
-        "library_folder",
-        "tf2_card",
-        "local_library",
-        "home_folder",
-        "quick_scan",
         "full_scan",
         "today",
         "this_week",
         "study_time",
-        "use_folder",
-        "up",
-        "card_missing",
         "cannot_open",
         "no_player",
         "no_pdf",
@@ -456,8 +379,8 @@ fn all_texts() -> String {
 /// with the screen locking.
 pub fn open_entry(ctx: &mut Ctx, id: &str, listen: bool) -> Option<Box<dyn Screen>> {
     let entry = ctx.index.by_id(id)?.clone();
-    if entry.missing || !ctx.online() {
-        ctx.toast(if entry.missing { t("missing") } else { t("card_missing") });
+    if entry.missing {
+        ctx.toast(t("missing"));
         return None;
     }
     if listen {
@@ -541,7 +464,6 @@ impl App {
         ctx.input.poll(ctx.dt, ctx.time, text_mode);
         ctx.poll_scan();
         ctx.poll_downloads();
-        ctx.poll_tf2();
         ctx.replies = ctx.renderer.replies();
         let mut replies = std::mem::take(&mut ctx.replies);
         ctx.covers.update(&mut replies);

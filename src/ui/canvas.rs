@@ -52,7 +52,6 @@ pub const ACCENT: Color = rgb(0x34b6ff);
 pub const ACCENT_HI: Color = rgb(0x9ee3ff);
 pub const ON_ACCENT: Color = rgb(0x06121c);
 pub const SUCCESS: Color = rgb(0x3ddc97);
-pub const WARM: Color = rgb(0xff9a3d);
 pub const WHITE: Color = rgb(0xffffff);
 pub const BLACK: Color = rgb(0x000000);
 pub const CLEAR: Color = Color { r: 0, g: 0, b: 0, a: 0 };
@@ -778,7 +777,8 @@ impl Canvas {
             let a1 = start.max(end).to_radians();
             let mid_ang = 0.5 * (a0 + a1);
             let half_sw = (0.5 * (a1 - a0)).min(std::f32::consts::PI);
-            let u_arc = [mid_r * px_scale, half_w * px_scale, if full { 1.0 } else { 0.0 }, if round_caps { 1.0 } else { 0.0 }];
+            let u_arc =
+                [mid_r * px_scale, half_w * px_scale, if full { 1.0 } else { 0.0 }, if round_caps { 1.0 } else { 0.0 }];
             let u_dir = [mid_ang.cos(), mid_ang.sin(), half_sw.cos(), half_sw.sin()];
             let extent = ro + 2.0 / px_scale;
             let u_ext = extent / mid_r.max(1e-4);
@@ -1003,7 +1003,8 @@ impl Canvas {
     /// Restricts drawing to the logical rectangle until `unclip`.
     pub fn clip(&self, x: f32, y: f32, w: f32, h: f32) {
         let r = self.rect(x, y, w, h);
-        let rect = (r.x.floor() as i32, r.y.floor() as i32, r.width.ceil().max(0.0) as i32, r.height.ceil().max(0.0) as i32);
+        let rect =
+            (r.x.floor() as i32, r.y.floor() as i32, r.width.ceil().max(0.0) as i32, r.height.ceil().max(0.0) as i32);
         let same = with_gfx(|g| {
             if g.active_clip == Some(rect) {
                 true
@@ -1032,7 +1033,17 @@ impl Canvas {
     /// A texture `w`×`h` centred on (cx, cy), turned `degrees` about its
     /// vertical axis and seen in perspective: the near edge grows and the far
     /// one shrinks. `flip` draws a render target the right way up.
-    pub fn turned(&self, tex: &ffi::Texture2D, cx: f32, cy: f32, w: f32, h: f32, degrees: f32, tint: Color, flip: bool) {
+    pub fn turned(
+        &self,
+        tex: &ffi::Texture2D,
+        cx: f32,
+        cy: f32,
+        w: f32,
+        h: f32,
+        degrees: f32,
+        tint: Color,
+        flip: bool,
+    ) {
         if tint.a == 0 || w <= 0.0 || h <= 0.0 || tex.id == 0 {
             return;
         }

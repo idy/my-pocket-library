@@ -9,7 +9,7 @@
 //! card is out), nothing is scanned and nothing is marked.
 
 use crate::id::file_id;
-use crate::library::{self, Dir, Episode, Found, Kind, Meta, Track};
+use crate::library::{self, Dir, DirExt, Episode, Found, Kind, Meta, Track};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;

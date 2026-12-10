@@ -10,10 +10,11 @@ sh scripts/fetch-pdfium.sh
 cargo build --locked
 save=$(mktemp -d "${TMPDIR:-/tmp}/shelf-shots.XXXXXX")
 trap 'rm -rf "$save"' EXIT
+ln -s "$root/samples/library" "$save/library"
 out=store/screenshots
 mkdir -p "$out"
 shot() {
-    SHELF_TF2="$root/samples/library" GIZLET_SAVE_DIR="$save" GIZLET_LANG=zh-CN \
+    GIZLET_SAVE_DIR="$save" GIZLET_LANG=zh-CN \
         SHELF_WINDOW=1024x768 SHELF_SCRIPT="$2" SHELF_CAPTURE="$out/$1.png" ./target/debug/shelf
 }
 # Folders in natural order on home:

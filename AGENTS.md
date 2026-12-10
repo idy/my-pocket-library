@@ -1,6 +1,6 @@
 # My Pocket Library
 
-A Gizlet app for children to read along with timed subtitles and listen offline. It reads a local library folder and can populate it from an online catalog. Setup and controls are in [README.md](README.md).
+A Gizlet app for children to read along with timed subtitles and listen offline. It syncs its library from `https://pocketlibrary.cc/my-pocket-library/pocket-dir.json` into `$GIZLET_SAVE_DIR/library/`. Setup and controls are in [README.md](README.md).
 
 ## Commands
 
@@ -20,13 +20,13 @@ Run these from the repository root. `./scripts/dev.sh test` must pass before eac
 - `gizlet.toml` describes the app for the Store and devices, as the [format specification](https://github.com/gizlet/gizlet/blob/main/docs/gizlet-toml.md) defines. Keep `id`, the package targets, and the save layout compatible with released versions.
 - Every push to `main` publishes `<version>-dev.<run number>` to the Store's dev channel. To publish a stable release, push the tag `v<version>` on a commit in `main`, then raise `version` in a pull request. Keep `version` free of `-` and `+` suffixes.
 - Design for Gizlet handhelds and desktops: lay the UI out responsively from a 640×480 minimum logical viewport (exact 4:3 on the 640×480 R36S and 1024×768 R36MAX2, expanding edge-to-edge without letterboxing on wider or taller desktop windows). On Gizlet OS the window opens at the panel's own size. Stay within Mali-G31's 60 FPS budget (ShapeAtlas batching, SDF rings/outlines, cached carousel FBOs, 24×4096 KMS batch, zero per-frame CPU rasterization). Every screen usable with the D-pad, A, and B, and keyboard equivalents on desktop. Controls follow `gizlet-device-input` (`GIZLET_INPUT_CONFIG` and `GIZLET_SWAP_AB`).
-- Keep profile progress and settings under `GIZLET_SAVE_DIR`. The catalog and media belong to the library folder shared by profiles using that folder. Choose localized text from `GIZLET_LANG`.
+- Keep profile progress, settings, synced catalogue and downloaded media under `GIZLET_SAVE_DIR` (`$GIZLET_SAVE_DIR/library/` for the shelf). Choose localized text from `GIZLET_LANG`.
 - Ship only code and assets the project may redistribute. Record each third-party asset in `ASSETS.md` and keep the license notices of copied code.
 - Keep `README.md` and this file current when commands, controls, structure, or rules change.
 
 ## Project rules
 
-- The shelf reads the local folder tree. Catalog sync adds directories and updates descriptions and covers while preserving installed media. Publish only content the project has rights to distribute. Keep the demo made from personal media on localhost.
+- Downloading, catalogue syncing, power, volume, natural sort and image decoding are shared with My Pocket Vocabulary through `idy/my-pocket-core`. The shelf reads `$GIZLET_SAVE_DIR/library/`; catalog sync adds directories and updates descriptions and covers while preserving installed media. Publish only content the project has rights to distribute. Keep the demo made from personal media on localhost.
 - Keep the save files compatible: `progress.jsonl` is append-only and never drops a record; `library.jsonl` can always be rebuilt. Item IDs are content IDs (`src/id.rs`); changing how they are computed loses every profile's progress.
 - The library format is documented in `docs/library-format.md` and `docs/library-format.zh-CN.md`; change both with `src/library.rs` and `tools/check-library.py`.
 - Load GStreamer (Linux / Gizlet OS) and PDFium at run time; do not link them. Desktop packages use native AVFoundation (macOS) and Media Foundation (Windows) so they run without external dependencies, with Windows statically linking the MSVC CRT.

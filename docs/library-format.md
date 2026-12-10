@@ -2,9 +2,10 @@
 
 [简体中文](library-format.zh-CN.md)
 
-My Pocket Library reads one library folder: the TF2 card by default, or any folder chosen
-in Settings. Its folders are the shelf's own tree, so organise them the way a
-child should browse, for example by kind, series and level.
+My Pocket Library stores its synced online library inside `$GIZLET_SAVE_DIR/library/`.
+Its folders are the shelf's own tree, organised the way a child should browse,
+for example by kind, series and level. This document describes that folder format
+and the authoring tools used to prepare catalogues.
 
 ## Items
 
@@ -103,7 +104,7 @@ Use [rebuild-library.py](../tools/README.md) to scan a folder of mixed downloads
 Run these on a computer with Python 3 and, for converting, ffmpeg.
 
 ```sh
-python3 tools/check-library.py /Volumes/TF2/English
+python3 tools/check-library.py ./samples/library
 python3 tools/normalize.py ~/Downloads/English ~/Library-ready
 ```
 
@@ -141,4 +142,4 @@ Reading progress belongs to the handheld's profile, not to the files. Each
 item is known by its content (its size and its first and last 64 KiB), so a
 renamed or moved item keeps its progress, and an item copied back after it
 was deleted continues where it was left. Settings → Rebuild library reads
-every file again; Update library only reads new and changed ones.
+every file again.
