@@ -1,6 +1,6 @@
 # My Pocket Library · 我的口袋图书馆
 
-My Pocket Library is a Gizlet app for children to read along with timed subtitles and listen offline. It keeps each profile's reading progress. A library can come from local files or from an online catalog, and the installer ships without media.
+My Pocket Library is a Gizlet app for children to read along with timed subtitles and listen offline. It syncs its library from an online catalogue at `pocketlibrary.cc` into the app's save folder and keeps each profile's reading progress. The installer ships without media.
 
 <p align="center">
   <img src="store/screenshots/shelf.png" width="48%" alt="The shelf, browsing a folder of picture books">&nbsp;
@@ -12,8 +12,8 @@ My Pocket Library is a Gizlet app for children to read along with timed subtitle
 
 ## Features
 
-- **The library is a folder.** The TF2 card wherever it is mounted, or one folder chosen in Settings. Browse the cover carousel or choose chapters from a vertical list when they share an album cover. X searches titles, tags and levels. Existing local books, audio and videos still use the [library format](docs/library-format.md) ([中文](docs/library-format.zh-CN.md)).
-- **Download for offline use.** An online catalog adds folders to the local shelf and stores titles, descriptions and covers alongside them. Use **Update catalogue** in Settings to refresh it. Download an episode or a whole album and play it offline. Profiles pointing to the same library folder share downloads.
+- **Browse the shelf.** Browse the cover carousel or choose chapters from a vertical list when they share an album cover. X searches titles, tags and levels. The synced directory structure follows the [library format](docs/library-format.md) ([中文](docs/library-format.zh-CN.md)).
+- **Download for offline use.** On first launch (or via **Update catalogue** in Settings), the app syncs `https://pocketlibrary.cc/my-pocket-library/pocket-dir.json` into `$GIZLET_SAVE_DIR/library/`, storing titles, descriptions and covers alongside the shelf tree. Download an episode or a whole album and play it offline.
 - **Read along.** A picture book (one track a page) plays each page and turns it when the audio ends. A textbook plays a page's parts on A. Whole page or fit-width scrolling, 1×/0.75×/0.5× speed with the pitch kept, and repeat.
 - **Read the words.** A talk or story with `subtitles.srt` shows its lines in time with the audio, the one being spoken large; one with only `article.txt` scrolls along. Their PDFs are left for printing.
 - **Listen.** Y plays an album, a book's audio or a video's sound in order. After a few seconds the screen locks and the backlight turns off while it plays. Volume keys work while locked; any other button, the power key included, lights the screen with "Hold A to unlock", and holding A for two seconds unlocks. A bedtime timer fades out and puts the handheld to sleep.
@@ -55,9 +55,9 @@ My Pocket Library ships self-contained packages for four targets in `gizlet.toml
 | macOS (Intel) | `x86_64-apple-darwin` | `full` | Native AVFoundation (no external installs) + bundled PDFium |
 | Windows x64 | `x86_64-pc-windows-msvc` | `full` | Native Media Foundation (static CRT, no VC++ redistributable) + bundled PDFium |
 
-On desktop platforms, the window is resizable with HiDPI support and fills any screen ratio edge-to-edge without letterboxing. When no TF2 card is mounted, it defaults to a local library folder inside `GIZLET_SAVE_DIR/library` (or any local folder or external volume chosen in Settings). Optional GStreamer libraries are still used as a fallback on desktop for formats native players do not decode (such as `.ogg`/`.opus`/`.mkv`).
+On desktop platforms, the window is resizable with HiDPI support and fills any screen ratio edge-to-edge without letterboxing. All platforms store the synced catalogue and downloaded media under `GIZLET_SAVE_DIR/library`. Optional GStreamer libraries are still used as a fallback on desktop for formats native players do not decode (such as `.ogg`/`.opus`/`.mkv`).
 
-No browser (`wasm32-unknown-emscripten`) package is shipped: My Pocket Library browses local library folders, caches media offline on disk, renders PDFs with native PDFium, and fetches external library catalogs blocked by the web player's Content-Security-Policy.
+No browser (`wasm32-unknown-emscripten`) package is shipped: My Pocket Library caches media offline on disk, renders PDFs with native PDFium, and fetches external library catalogs blocked by the web player's Content-Security-Policy.
 
 ## Requirements on the handheld
 
@@ -89,23 +89,22 @@ Try it on a computer with generated content:
 
 ```sh
 python3 tools/make-samples.py                 # samples/library
-SHELF_TF2=$PWD/samples/library ./scripts/dev.sh run
+mkdir -p save && ln -sfn "$PWD/samples/library" save/library
+./scripts/dev.sh run
 ```
 
 | Variable | Effect |
 | --- | --- |
-| `GIZLET_SAVE_DIR` | The profile's save folder (`./save` by default) |
+| `GIZLET_SAVE_DIR` | The profile's save folder (`./save` by default); synced catalogue and downloads live in `$GIZLET_SAVE_DIR/library` |
 | `GIZLET_LANG` | `zh-CN` for Chinese |
 | `GIZLET_INPUT_CONFIG` | Path to a [gizlet/device-input](https://github.com/gizlet/device-input) JSON mapping file |
 | `GIZLET_SWAP_AB` | `1` to swap controller A and B when no `GIZLET_INPUT_CONFIG` is loaded |
-| `SHELF_TF2` | A folder to treat as the TF2 card |
-| `SHELF_CATALOG` | Override the catalog URL, for example `http://127.0.0.1:8765/pocket-dir.json`. A `catalog=` entry in `settings.ini` also overrides the default |
+| `SHELF_CATALOG` | Override the catalogue URL instead of `https://pocketlibrary.cc/my-pocket-library/pocket-dir.json` (for example `http://127.0.0.1:8765/pocket-dir.json`). A `catalog=` entry in `settings.ini` also overrides the default |
 | `SHELF_WINDOW` | The desktop window size, such as `1280x960`. On Gizlet OS the app takes the panel's size |
 | `SHELF_SCRIPT`, `SHELF_CAPTURE` | Scripted presses (`A A Right Y wait:6 A*2.2`) and a PNG written when they end; `tools/screenshots.sh` uses them |
 | `SHELF_PDFIUM`, `SHELF_GST_LIB`, `SHELF_MEDIA_BACKEND` | Override PDFium/GStreamer library paths or force `native` / `gst` playback backend |
 | `SHELF_PROFILE_FRAMES` | Render `N` hidden frames and print Mali-G31 draw/vertex/FBO diagnostics |
 | `GIZLET_POWER_SOCKET` | Another power service socket, for tests |
-| `SHELF_MOUNTINFO`, `SHELF_SYSFS` | Replace `/proc/self/mountinfo` and `/sys` when finding the TF2 card |
 
 `cargo run --no-default-features --example probe -- FILE` checks PDF rendering or playback without the UI, also on a handheld through `gizlet-run`.
 
@@ -113,8 +112,9 @@ SHELF_TF2=$PWD/samples/library ./scripts/dev.sh run
 
 | File | Holds |
 | --- | --- |
-| `settings.ini` | Library folder (`tf2` follows the card), screen-off delay, bedtime timer |
-| `library.jsonl` | The library index: a header, then one item per line with its files' content IDs. Rebuilt from the folder at any time; missing items stay, marked `missing` |
+| `library/` | Synced online catalogue (`.pocket-dir.json`, covers) and downloaded episodes |
+| `settings.ini` | Screen-off delay, bedtime timer, and optional `catalog=` override |
+| `library.jsonl` | The library index: a header, then one item per line with its files' content IDs. Rebuilt from `library/` at any time; missing items stay, marked `missing` |
 | `progress.jsonl` | Reading events, appended (`open`, `pos` every 10 s, `done`); compacted into `snap` lines past 512 KiB |
 | `state.json` | The progress folded per item, written at start and exit |
 | `cache/` | Cover pictures; safe to delete |
@@ -127,8 +127,7 @@ SHELF_TF2=$PWD/samples/library ./scripts/dev.sh run
 | `src/index.rs`, `src/id.rs` | The library index, quick and full scans, content IDs, missing and offline items |
 | `src/progress.rs` | The progress log and its records |
 | `src/gst.rs`, `src/media_macos.m`, `src/media_windows.cpp`, `src/pdf.rs` | Media playback (GStreamer on Gizlet OS/Linux, native AVFoundation on macOS, native Media Foundation on Windows) and PDFium |
-| `src/power.rs`, `src/volume.rs` | The power service client and the system volume |
-| `src/online.rs` | Catalog sync and verified episode and album downloads |
+| `src/online.rs` | Online catalogue sync and verified downloads (thin wrapper over [`idy/my-pocket-core`](https://github.com/idy/my-pocket-core), which also provides `power`, `volume`, `natural`, and `images`) |
 | `src/ui/` | Responsive screens with batched ShapeAtlas/SDF rendering, browsing, reading along, playback, locking and settings |
 | `tools/` | [Library rebuilder](tools/README.md), checker and converter, sample library, screenshots |
 | `skill/shelf-library/` | [Agent instructions](skill/shelf-library/SKILL.md) for organizing and converting a local library |

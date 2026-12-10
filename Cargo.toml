@@ -26,17 +26,19 @@ ui = ["dep:gizlet-device-input", "dep:raylib-sys", "dep:rayui"]
 gizlet-os = ["ui", "gizlet-device-input/evdev", "rayui/gizlet-os"]
 
 [dependencies]
-flate2 = "1"
 gizlet-device-input = { git = "https://github.com/gizlet/device-input", tag = "v1.4.2", features = ["raylib"], optional = true }
-image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 libloading = "0.9"
+my-pocket-core = { git = "https://github.com/idy/my-pocket-core", tag = "v0.1.0" }
 raylib-sys = { version = "6.0", optional = true }
 rayui = { git = "https://github.com/gizlet/rayui", tag = "v0.4.1", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+
+[dev-dependencies]
+flate2 = "1"
+my-pocket-core = { git = "https://github.com/idy/my-pocket-core", tag = "v0.1.0", features = ["test-file-urls"] }
 tar = { version = "0.4", default-features = false }
-ureq = { version = "3", default-features = false, features = ["rustls"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

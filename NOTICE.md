@@ -3,14 +3,15 @@
 My Pocket Library is free software under the MIT License (`LICENSE`, shipped as
 `licenses/shelf-MIT.txt`). Its source is at https://github.com/idy/my-pocket-library.
 
-My Pocket Library contains no books, audio or video. It reads only the files on the
-user's own storage.
+My Pocket Library contains no books, audio or video. Media is downloaded on demand
+from the online catalogue into the app's save folder.
 
 ## Code from other projects
 
 | Files | From | License |
 | --- | --- | --- |
-| `src/places.rs`, `src/ui/canvas.rs`, `src/ui/text.rs` | [Emulation Center](https://github.com/gizlet/emulation-center) and [rayui](https://github.com/gizlet/rayui), Copyright (c) 2026 gizlet | MIT |
+| `src/ui/canvas.rs`, `src/ui/text.rs` | [Emulation Center](https://github.com/gizlet/emulation-center) and [rayui](https://github.com/gizlet/rayui), Copyright (c) 2026 gizlet | MIT |
+| Shared catalogue, power, volume, natural sort and image modules | [my-pocket-core](https://github.com/idy/my-pocket-core), Copyright (c) 2026 idy | MIT |
 | `scripts/package.sh`, `scripts/pack.py`, `scripts/zig-cc`, `.cargo/config.toml`, `scripts/msvc-static-crt.cmake` | [Overeaten](https://github.com/gizlet/overeaten) and [Models Viewer](https://github.com/gizlet/models-viewer), Copyright (c) 2026 gizlet | MIT |
 | UI font atlases (`licenses/rayui-MIT.txt`) | [rayui](https://github.com/gizlet/rayui), Copyright (c) 2026 gizlet | MIT |
 | Controls mapping and evdev reader (`licenses/gizlet-device-input-MIT.txt`) | [gizlet-device-input](https://github.com/gizlet/device-input), Copyright (c) 2026 gizlet | MIT |

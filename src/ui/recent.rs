@@ -62,8 +62,7 @@ impl Screen for Recent {
             widgets::hints(ctx, c, &[("B", t("back"))]);
             return;
         }
-        let online = ctx.online();
-        let root = ctx.root().unwrap_or_default();
+        let root = ctx.root();
         let vis_rows = (((c.h() - TOP - 56.0) / ROW).floor() as usize).max(3);
         self.list.set_rows(vis_rows);
         let has_scroll = records.len() > vis_rows;
@@ -89,7 +88,7 @@ impl Screen for Recent {
             let dx = (1.0 - shown) * 48.0;
             let entry = ctx.index.by_id(&r.id).cloned();
             let gone = entry.as_ref().is_none_or(|e| e.missing);
-            let usable = online && !gone;
+            let usable = !gone;
             let fade = shown * if usable { 1.0 } else { 0.5 };
             let th = h - 12.0;
             let (tx, ty, tw) = (x + 14.0 + dx, y + 6.0, th * 0.75);
@@ -122,16 +121,22 @@ impl Screen for Recent {
             let time_w = ctx.text.measure(Face::Body, &time, 20.0);
             let title_room = (x + w - 18.0 + dx - time_w - 18.0 - text_x).max(80.0);
             let title = ctx.text.fit(Face::Bold, &title, 24.0, title_room);
-            let status = if gone && online {
+            let status = if gone {
                 t("missing").to_string()
-            } else if !online {
-                t("card_missing").to_string()
             } else if r.finished {
                 format!("{} ×{}", t("finished"), r.finish_count)
             } else {
                 format!("{}%", (r.pct * 100.0).round())
             };
-            let color = if usable { if r.finished { cv::SUCCESS } else { cv::ACCENT_HI } } else { cv::FAINT };
+            let color = if usable {
+                if r.finished {
+                    cv::SUCCESS
+                } else {
+                    cv::ACCENT_HI
+                }
+            } else {
+                cv::FAINT
+            };
             let sw = ctx.text.measure(Face::Bold, &status, 20.0);
             let bx = text_x + sw + 16.0;
             let bw = (x + w - 18.0 + dx - bx).max(40.0);
@@ -154,7 +159,16 @@ impl Screen for Recent {
         }
         c.unclip();
         if has_scroll {
-            widgets::scrollbar(c, x + w + 6.0, TOP, clip_h - 18.0, self.list.scroll_pos(), vis_rows, records.len(), 1.0);
+            widgets::scrollbar(
+                c,
+                x + w + 6.0,
+                TOP,
+                clip_h - 18.0,
+                self.list.scroll_pos(),
+                vis_rows,
+                records.len(),
+                1.0,
+            );
         }
         widgets::hints(ctx, c, &[("A", t("continue")), ("Y", t("listen")), ("B", t("back"))]);
     }

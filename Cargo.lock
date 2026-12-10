@@ -388,6 +388,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "my-pocket-core"
+version = "0.1.0"
+source = "git+https://github.com/idy/my-pocket-core?tag=v0.1.0#929bd6609ba52c0919d2c21ce12fcd9e15a2f67d"
+dependencies = [
+ "flate2",
+ "image",
+ "libc",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "ureq",
+]
+
+[[package]]
 name = "nom"
 version = "7.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -638,16 +654,15 @@ dependencies = [
  "cc",
  "flate2",
  "gizlet-device-input",
- "image",
  "libc",
  "libloading 0.9.1",
+ "my-pocket-core",
  "raylib-sys",
  "rayui",
  "serde",
  "serde_json",
  "sha2",
  "tar",
- "ureq",
 ]
 
 [[package]]

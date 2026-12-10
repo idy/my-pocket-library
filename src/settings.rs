@@ -1,19 +1,11 @@
-//! The profile's settings, in `settings.ini` in the save folder: the library
-//! folder, how soon listening locks the screen, the bedtime timer and,
-//! when not the official one, the online catalogue's address.
+//! The profile's settings, in `settings.ini` in the save folder: how soon
+//! listening locks the screen, the bedtime timer and, when not the official
+//! one, the online catalogue's address.
 
-use std::path::{Path, PathBuf};
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum Folder {
-    /// The TF2 card, wherever it is mounted.
-    Tf2,
-    Path(PathBuf),
-}
+use std::path::Path;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
-    pub folder: Folder,
     /// Seconds before listening turns the screen off.
     pub lock_after: u32,
     /// Minutes of listening before it fades out and the handheld sleeps; 0 is off.
@@ -24,7 +16,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { folder: Folder::Tf2, lock_after: 5, bedtime: 0, catalog: None }
+        Settings { lock_after: 5, bedtime: 0, catalog: None }
     }
 }
 
@@ -38,8 +30,6 @@ impl Settings {
         for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
             let value = value.strip_suffix('\r').unwrap_or(value);
             match key.trim() {
-                "folder" if value == "tf2" => s.folder = Folder::Tf2,
-                "folder" if Path::new(value).is_absolute() => s.folder = Folder::Path(value.into()),
                 "lock_after" => s.lock_after = value.trim().parse().ok().filter(|v| (3..=600).contains(v)).unwrap_or(5),
                 "bedtime" => s.bedtime = value.trim().parse().ok().filter(|v| *v <= 240).unwrap_or(0),
                 "catalog" if value.trim().starts_with("http") => s.catalog = Some(value.trim().to_string()),
@@ -51,26 +41,13 @@ impl Settings {
 
     pub fn store(&self, save: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(save)?;
-        let folder = match &self.folder {
-            Folder::Tf2 => "tf2".to_string(),
-            Folder::Path(p) => p.display().to_string(),
-        };
-        let mut text = format!("folder={folder}\nlock_after={}\nbedtime={}\n", self.lock_after, self.bedtime);
+        let mut text = format!("lock_after={}\nbedtime={}\n", self.lock_after, self.bedtime);
         if let Some(catalog) = &self.catalog {
             text.push_str(&format!("catalog={catalog}\n"));
         }
         let tmp = save.join("settings.ini.new");
         std::fs::write(&tmp, text)?;
         crate::replace_file(&tmp, &save.join("settings.ini"))
-    }
-
-    /// The library root: the chosen folder, or the TF2 card when it is
-    /// mounted. Nothing when the TF2 card is chosen and absent.
-    pub fn root(&self, tf2: Option<&Path>) -> Option<PathBuf> {
-        match &self.folder {
-            Folder::Tf2 => tf2.map(Path::to_path_buf),
-            Folder::Path(p) => Some(p.clone()),
-        }
     }
 }
 
@@ -85,25 +62,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn keeps_the_chosen_folder_and_timers() {
+    fn keeps_timers_and_ignores_legacy_folder() {
         let save = std::env::temp_dir().join(format!("shelf-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&save);
         assert_eq!(Settings::load(&save), Settings::default());
-        let books = save.join("English books ");
-        let chosen = Settings {
-            folder: Folder::Path(books.clone()),
-            lock_after: 10,
-            bedtime: 30,
-            catalog: Some("http://127.0.0.1:8765/pocket-dir.json".into()),
-        };
+        let chosen =
+            Settings { lock_after: 10, bedtime: 30, catalog: Some("http://127.0.0.1:8765/pocket-dir.json".into()) };
         chosen.store(&save).unwrap();
+        let stored = std::fs::read_to_string(save.join("settings.ini")).unwrap();
+        assert!(!stored.contains("folder="));
         assert_eq!(Settings::load(&save), chosen);
-        assert_eq!(chosen.root(None), Some(books));
-        let card = Settings::default();
-        card.store(&save).unwrap();
-        assert_eq!(Settings::load(&save).folder, Folder::Tf2);
-        assert_eq!(card.root(Some(Path::new("/media/sd"))), Some(PathBuf::from("/media/sd")));
-        assert_eq!(card.root(None), None);
-        std::fs::write(save.join("settings.ini"), "folder=relative\nlock_after=1\nbedtime=x\n").unwrap();
+
+        // Legacy `folder=tf2` or `folder=/media/...` lines are ignored without losing other settings.
+        std::fs::write(save.join("settings.ini"), "folder=/media/tf2\nlock_after=30\nbedtime=15\n").unwrap();
+        assert_eq!(Settings::load(&save), Settings { lock_after: 30, bedtime: 15, catalog: None });
+
+        std::fs::write(save.join("settings.ini"), "folder=tf2\nlock_after=1\nbedtime=x\n").unwrap();
         assert_eq!(Settings::load(&save), Settings::default());
         std::fs::remove_dir_all(save).unwrap();
         assert_eq!(next_choice(&BEDTIME_CHOICES, 60, 1), 0);

@@ -36,7 +36,7 @@ use shelf::anim::{ease_out_back, ease_out_cubic, lerp, Spring};
 use shelf::art::Icon;
 use shelf::i18n::{code, size, t};
 use shelf::index::Entry;
-use shelf::library::{Episode, Kind};
+use shelf::library::{DirExt, Episode, Kind};
 use shelf::online::Task;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -84,10 +84,18 @@ enum Cell {
     },
     Item(Entry),
     /// An episode of the online album at `album` not downloaded yet.
-    Remote { album: String, episode: Episode },
+    Remote {
+        album: String,
+        episode: Episode,
+    },
     /// Downloads every episode of the album at `album` not there yet: how
     /// many those are, of how many, and their size.
-    Pack { album: String, missing: usize, total: usize, bytes: u64 },
+    Pack {
+        album: String,
+        missing: usize,
+        total: usize,
+        bytes: u64,
+    },
     /// The book last read, on the home row.
     Continue(Option<Entry>),
     Settings,
@@ -578,7 +586,7 @@ impl Browse {
         w.hash(&mut hasher);
         h.hash(&mut hasher);
         ring_u8.hash(&mut hasher);
-        let root = ctx.root().unwrap_or_default();
+        let root = ctx.root();
         let look_id = |look: Look| match look {
             Look::Waiting => 0u32,
             Look::Plain => 1u32,
@@ -625,10 +633,12 @@ impl Browse {
                 let look = ctx.covers.folder(at, own.as_ref().map(|(_, f)| f), &books, tint, &root, &ctx.renderer);
                 look_id(look).hash(&mut hasher);
                 title.hash(&mut hasher);
-                (*album && (*missing > 0 || ctx.dl.album(path).is_some()) && (ctx.dl.album(path).is_some() || *count == 0))
+                (*album
+                    && (*missing > 0 || ctx.dl.collection(path).is_some())
+                    && (ctx.dl.collection(path).is_some() || *count == 0))
                     .hash(&mut hasher);
                 if *album {
-                    hash_dl(ctx.dl.album(path), ctx.time, &mut hasher);
+                    hash_dl(ctx.dl.collection(path), ctx.time, &mut hasher);
                 }
             }
             Cell::Item(e) => {
@@ -654,7 +664,7 @@ impl Browse {
     /// drawn, with its kind or finished mark, at (x, y). Without a cover
     /// it is a plain tile with an icon.
     fn card(ctx: &mut Ctx, c: &Canvas, cell: &Cell, x: f32, y: f32) -> Outline {
-        let root = ctx.root().unwrap_or_default();
+        let root = ctx.root();
         let tile = |ctx: &mut Ctx, tint| {
             let tex = ctx.covers.plain(tint);
             c.texture(&tex, x, y, CARD_W, CARD_H, cv::WHITE);
@@ -706,9 +716,9 @@ impl Browse {
                         outline
                     }
                 };
-                if *album && (*missing > 0 || ctx.dl.album(path).is_some()) {
+                if *album && (*missing > 0 || ctx.dl.collection(path).is_some()) {
                     let (bx, by, _, _, _) = outline.unwrap_or((x, y, CARD_W, CARD_H, 0.0));
-                    let state = ctx.dl.album(path);
+                    let state = ctx.dl.collection(path);
                     // Partly downloaded albums show no cloud, only what is coming.
                     if state.is_some() || *count == 0 {
                         widgets::download_badge(c, bx + 26.0, by + 26.0, 19.0, state, ctx.time, false);
@@ -763,7 +773,15 @@ impl Browse {
         let top = y + (CARD_H - lines.len() as f32 * LINE) / 2.0;
         for (k, line) in lines.iter().enumerate() {
             let line = ctx.text.fit(Face::Bold, line, SIZE, room);
-            c.text_center(&ctx.text, Face::Bold, &line, x + CARD_W / 2.0, top + LINE * (k as f32 + 0.5), SIZE, cv::WHITE);
+            c.text_center(
+                &ctx.text,
+                Face::Bold,
+                &line,
+                x + CARD_W / 2.0,
+                top + LINE * (k as f32 + 0.5),
+                SIZE,
+                cv::WHITE,
+            );
         }
         if let Some(date) = date {
             c.text_center(&ctx.text, Face::Body, date, x + CARD_W / 2.0, y + 30.0, 18.0, cv::HINT);
@@ -777,7 +795,7 @@ impl Browse {
                 let total = count + missing;
                 let about = match (total, about) {
                     (0, Some(about)) => about.clone(),
-                    _ if ctx.dl.album(path).is_some() => coming(ctx.dl.album(path).flatten()),
+                    _ if ctx.dl.collection(path).is_some() => coming(ctx.dl.collection(path).flatten()),
                     _ if *missing == 0 => format!("{total} {}", t("books")),
                     _ if *count == 0 => format!("{total} {} · {}", t("books"), t("not_downloaded")),
                     _ => format!("{total} {} · {missing} {}", t("books"), t("n_not_downloaded")),
@@ -801,11 +819,8 @@ impl Browse {
             }
             Cell::Continue(None) => (t("recent_sub").to_string(), t("start_reading").to_string(), None),
             Cell::Continue(Some(e)) => {
-                let done = ctx
-                    .progress
-                    .get(&e.id)
-                    .map(|r| if r.finished { 1.0 } else { r.pct as f32 })
-                    .filter(|&p| p > 0.0);
+                let done =
+                    ctx.progress.get(&e.id).map(|r| if r.finished { 1.0 } else { r.pct as f32 }).filter(|&p| p > 0.0);
                 (t("recent_sub").to_string(), split_date(&e.title).1.to_string(), done)
             }
             Cell::Settings => (t("settings").to_string(), t("settings_sub").to_string(), None),
@@ -814,11 +829,8 @@ impl Browse {
                 let mut parts = vec![kind_label(e).to_string()];
                 parts.extend(e.difficulty.clone().or_else(|| e.meta.level.clone()));
                 parts.extend(e.tags.iter().take(2).cloned());
-                let done = ctx
-                    .progress
-                    .get(&e.id)
-                    .map(|r| if r.finished { 1.0 } else { r.pct as f32 })
-                    .filter(|&p| p > 0.0);
+                let done =
+                    ctx.progress.get(&e.id).map(|r| if r.finished { 1.0 } else { r.pct as f32 }).filter(|&p| p > 0.0);
                 (rest.to_string(), parts.join(" · "), done)
             }
         };
@@ -918,7 +930,15 @@ impl Browse {
         }
         for &(x, y, w, key, on) in &keys_geom {
             let (label, sz) = if key.len() > 1 { (t(key), 20.0) } else { (key, 24.0) };
-            c.text_center(&ctx.text, Face::Body, label, x + w / 2.0, y + kh / 2.0, sz, if on { cv::ON_ACCENT } else { cv::TEXT });
+            c.text_center(
+                &ctx.text,
+                Face::Body,
+                label,
+                x + w / 2.0,
+                y + kh / 2.0,
+                sz,
+                if on { cv::ON_ACCENT } else { cv::TEXT },
+            );
         }
 
         widgets::hints(ctx, c, &[("A", t("type")), ("X", t("done")), ("B", t("delete"))]);
@@ -994,12 +1014,12 @@ impl Screen for Browse {
             Cell::Continue(_) => Nav::Push(Box::new(Recent::new(ctx))),
             Cell::Settings if !listen => Nav::Push(Box::new(Options::new(ctx))),
             Cell::Remote { album, episode } if !listen => {
-                let (album, dir) = (album.clone(), episode.dir.clone());
-                Self::fetch(ctx, |root| Task::Episode { root, album, dir })
+                let (path, dir) = (album.clone(), episode.dir.clone());
+                Self::fetch(ctx, |root| Task::Episode { root, path, dir })
             }
             Cell::Pack { album, .. } if !listen => {
-                let album = album.clone();
-                Self::fetch(ctx, |root| Task::Album { root, album })
+                let path = album.clone();
+                Self::fetch(ctx, |root| Task::Collection { root, path })
             }
             _ => Nav::Stay,
         }
@@ -1037,9 +1057,7 @@ impl Screen for Browse {
         };
         widgets::title_to(ctx, c, &main, &rest, right);
         if n == 0 {
-            if ctx.root().is_none() || !ctx.online() {
-                widgets::message(ctx, c, t("offline"), t("offline_hint"));
-            } else if ctx.scan_mode.is_some() || ctx.dl.syncing() {
+            if ctx.scan_mode.is_some() || ctx.dl.syncing() {
                 widgets::message(ctx, c, if ctx.dl.syncing() { t("syncing") } else { t("scanning") }, "");
             } else {
                 widgets::message(ctx, c, t("empty"), t("empty_hint"));
@@ -1148,7 +1166,9 @@ impl Screen for Browse {
             let cell = &cells[i];
             let sig = Self::face_signature(ctx, cell, w, h, ring_q);
             let needs_paint = match self.face_cache.get_mut(key) {
-                Some(entry) if entry.sig == sig && entry.target.width() == w as i32 && entry.target.height() == h as i32 => {
+                Some(entry)
+                    if entry.sig == sig && entry.target.width() == w as i32 && entry.target.height() == h as i32 =>
+                {
                     entry.used = tick;
                     false
                 }
@@ -1187,7 +1207,7 @@ impl Browse {
     /// The cover of the album at `album`, for one of its episodes not
     /// downloaded yet, else `title` on a plain card.
     fn album_cover(ctx: &mut Ctx, c: &Canvas, album: &str, title: &str, x: f32, y: f32) -> Outline {
-        let root = ctx.root().unwrap_or_default();
+        let root = ctx.root();
         let tint = widgets::tint(album);
         let own = ctx.index.folder_cover(album).map(|(dir, f)| (dir.to_string(), f.clone()));
         let at = own.as_ref().map_or(album, |(dir, _)| dir.as_str());
@@ -1209,13 +1229,10 @@ impl Browse {
     /// Queues a download in the library folder, which goes on in the
     /// background while the shelf is browsed.
     fn fetch(ctx: &mut Ctx, task: impl FnOnce(std::path::PathBuf) -> Task) -> Nav {
-        match ctx.root().filter(|r| r.is_dir()) {
-            Some(root) => {
-                ctx.downloads.push(task(root));
-                ctx.toast(t("download_started"));
-            }
-            None => ctx.toast(t("card_missing")),
-        }
+        let root = ctx.root();
+        let _ = std::fs::create_dir_all(&root);
+        ctx.downloads.push(task(root));
+        ctx.toast(t("download_started"));
         Nav::Stay
     }
 
@@ -1279,8 +1296,12 @@ impl Browse {
                 Cell::Remote { album, episode } => {
                     widgets::download_badge(c, bx, by, 17.0, ctx.dl.wanted(album, &episode.dir), ctx.time, false)
                 }
-                Cell::Pack { album, .. } => widgets::download_badge(c, bx, by, 18.0, ctx.dl.whole(album), ctx.time, true),
-                Cell::Item(e) if ctx.progress.get(&e.id).is_some_and(|r| r.finished) => widgets::check_badge(c, bx, by, 15.0),
+                Cell::Pack { album, .. } => {
+                    widgets::download_badge(c, bx, by, 18.0, ctx.dl.whole(album), ctx.time, true)
+                }
+                Cell::Item(e) if ctx.progress.get(&e.id).is_some_and(|r| r.finished) => {
+                    widgets::check_badge(c, bx, by, 15.0)
+                }
                 Cell::Item(e) => widgets::kind_icon(c, e.kind, bx, by, 26.0, alpha(cv::FAINT, shown)),
                 _ => {}
             }

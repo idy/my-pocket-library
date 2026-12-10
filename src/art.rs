@@ -36,13 +36,26 @@ fn smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-impl Pixels {
+pub trait PixelsExt: Sized {
     /// A transparent picture.
-    pub fn new(width: u32, height: u32) -> Pixels {
+    fn new(width: u32, height: u32) -> Self;
+    fn get(&self, x: u32, y: u32) -> Rgba;
+    fn set(&mut self, x: u32, y: u32, c: Rgba);
+    /// Lays `c` over the pixel with coverage `cov`.
+    fn blend(&mut self, x: u32, y: u32, c: Rgba, cov: f32);
+    /// Multiplies every pixel's alpha by `mask(x, y)`.
+    fn mask(&mut self, mask: impl Fn(f32, f32) -> f32);
+    /// Bilinear sample at a position in pixels; outside is transparent, or
+    /// the nearest edge with `clamp`.
+    fn sample(&self, fx: f32, fy: f32, clamp: bool) -> Rgba;
+}
+
+impl PixelsExt for Pixels {
+    fn new(width: u32, height: u32) -> Pixels {
         Pixels { width, height, rgba: vec![0; width as usize * height as usize * 4] }
     }
 
-    pub fn get(&self, x: u32, y: u32) -> Rgba {
+    fn get(&self, x: u32, y: u32) -> Rgba {
         let i = (y as usize * self.width as usize + x as usize) * 4;
         let p = &self.rgba[i..i + 4];
         Rgba(p[0] as f32 / 255.0, p[1] as f32 / 255.0, p[2] as f32 / 255.0, p[3] as f32 / 255.0)
@@ -54,8 +67,7 @@ impl Pixels {
         self.rgba[i..i + 4].copy_from_slice(&[q(c.0), q(c.1), q(c.2), q(c.3)]);
     }
 
-    /// Lays `c` over the pixel with coverage `cov`.
-    pub fn blend(&mut self, x: u32, y: u32, c: Rgba, cov: f32) {
+    fn blend(&mut self, x: u32, y: u32, c: Rgba, cov: f32) {
         let a = (c.3 * cov).clamp(0.0, 1.0);
         if a <= 0.0 {
             return;
@@ -69,7 +81,6 @@ impl Pixels {
         self.set(x, y, Rgba(ch(c.0, d.0), ch(c.1, d.1), ch(c.2, d.2), out));
     }
 
-    /// Multiplies every pixel's alpha by `mask(x, y)`.
     fn mask(&mut self, mask: impl Fn(f32, f32) -> f32) {
         for y in 0..self.height {
             for x in 0..self.width {
@@ -80,9 +91,7 @@ impl Pixels {
         }
     }
 
-    /// Bilinear sample at a position in pixels; outside is transparent, or
-    /// the nearest edge with `clamp`.
-    pub fn sample(&self, fx: f32, fy: f32, clamp: bool) -> Rgba {
+    fn sample(&self, fx: f32, fy: f32, clamp: bool) -> Rgba {
         let (w, h) = (self.width as i64, self.height as i64);
         let (x, y) = (fx - 0.5, fy - 0.5);
         let (x0, y0) = (x.floor() as i64, y.floor() as i64);
@@ -257,7 +266,12 @@ pub fn tile(icon: Icon, size: u32, top: Rgba, bottom: Rgba) -> Pixels {
                     0.0,
                 );
             }
-            paint(&mut px, |x, y| round_box(x, y, u(50.0), u(84.0), 40.0 * k, 4.0 * k, 4.0 * k, 0.0), |_, _| WHITE, 0.0);
+            paint(
+                &mut px,
+                |x, y| round_box(x, y, u(50.0), u(84.0), 40.0 * k, 4.0 * k, 4.0 * k, 0.0),
+                |_, _| WHITE,
+                0.0,
+            );
         }
         Icon::Recent => {
             paint(&mut px, |x, y| ring(x, y, u(50.0), u(50.0), 30.0 * k, 38.0 * k), |_, _| WHITE, 0.0);
@@ -429,7 +443,12 @@ pub fn blit_turned(dst: &mut Pixels, src: &Pixels, cx: f32, cy: f32, w: f32, h: 
 pub fn folder_card(width: u32, height: u32, radius: f32, tint: Rgba, covers: &[Pixels]) -> Pixels {
     let (w, h) = (width as f32, height as f32);
     let mut px = Pixels::new(width, height);
-    paint(&mut px, |x, y| round_box(x, y, w / 2.0, h / 2.0, w / 2.0, h / 2.0, 0.0, 0.0), |_, y| tint.mix(BASE, y / h), 0.0);
+    paint(
+        &mut px,
+        |x, y| round_box(x, y, w / 2.0, h / 2.0, w / 2.0, h / 2.0, 0.0, 0.0),
+        |_, y| tint.mix(BASE, y / h),
+        0.0,
+    );
     // Tall 3:4 covers, half the card wide, fanned around the upper middle.
     let (tw, th) = (0.5 * w, 0.5 * w * 4.0 / 3.0);
     let places: &[(f32, f32, f32)] = match covers.len() {

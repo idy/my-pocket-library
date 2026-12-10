@@ -271,12 +271,6 @@ pub fn kind_icon(c: &Canvas, kind: Kind, cx: f32, cy: f32, s: f32, color: Color)
     }
 }
 
-pub fn folder_icon(c: &Canvas, cx: f32, cy: f32, s: f32, color: Color) {
-    let (w, h) = (s * 0.86, s * 0.6);
-    c.fill(cx - w / 2.0, cy - h / 2.0 - s * 0.08, w * 0.42, s * 0.2, s * 0.05, color);
-    c.fill(cx - w / 2.0, cy - h / 2.0, w, h, s * 0.08, color);
-}
-
 /// A cloud, for something online not downloaded yet.
 pub fn cloud_icon(c: &Canvas, cx: f32, cy: f32, s: f32, color: Color) {
     c.circle(cx - s * 0.2, cy + s * 0.06, s * 0.2, color);

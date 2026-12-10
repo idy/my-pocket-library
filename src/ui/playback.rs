@@ -337,7 +337,7 @@ impl Screen for Playback {
 
         // The cover stands still on the left; while paused a pause mark
         // lies over it.
-        let root = ctx.root().unwrap_or_default();
+        let root = ctx.root();
         let tint = widgets::tint(&self.entry.id);
         // The book in its own shape, at the top of its place.
         let look = ctx.covers.fitted(&self.entry, COVER.2, COVER.3, &root, &ctx.renderer);
@@ -444,11 +444,7 @@ impl Screen for Playback {
         }
 
         if self.menu.is_none() {
-            let a = if self.focus != self.current {
-                t("play")
-            } else {
-                t(if playing { "pause" } else { "play" })
-            };
+            let a = if self.focus != self.current { t("play") } else { t(if playing { "pause" } else { "play" }) };
             widgets::hints(
                 ctx,
                 c,
