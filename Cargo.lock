@@ -389,8 +389,8 @@ dependencies = [
 
 [[package]]
 name = "my-pocket-core"
-version = "0.1.0"
-source = "git+https://github.com/idy/my-pocket-core?tag=v0.1.0#929bd6609ba52c0919d2c21ce12fcd9e15a2f67d"
+version = "0.1.1"
+source = "git+https://github.com/idy/my-pocket-core?tag=v0.1.1#a4a69b3e96ab98719bfe27230083681c7ed865e0"
 dependencies = [
  "flate2",
  "image",
