@@ -19,11 +19,12 @@ const ROWS: usize = 4;
 pub struct Recent {
     list: List,
     age: f32,
+    seeded_text: bool,
 }
 
 impl Recent {
     pub fn new(_ctx: &Ctx) -> Recent {
-        Recent { list: List::new(ROWS), age: 0.0 }
+        Recent { list: List::new(ROWS), age: 0.0, seeded_text: false }
     }
 
     fn records(ctx: &Ctx) -> Vec<Record> {
@@ -52,6 +53,17 @@ impl Screen for Recent {
             }
         }
         Nav::Stay
+    }
+
+    fn prepare(&mut self, ctx: &mut Ctx, _c: &Canvas) {
+        if self.seeded_text {
+            return;
+        }
+        self.seeded_text = true;
+        for r in ctx.progress.recent() {
+            let title = if r.title.is_empty() { &r.id } else { &r.title };
+            ctx.text.queue(Face::Bold, title);
+        }
     }
 
     fn draw(&mut self, ctx: &mut Ctx, c: &Canvas) {
@@ -114,10 +126,8 @@ impl Screen for Recent {
                 }
             }
             let title = if r.title.is_empty() { r.id.clone() } else { r.title.clone() };
-            ctx.text.need(&title);
             let text_x = tx + tw + 18.0;
             let time = duration(lang(), r.seconds);
-            ctx.text.need(&time);
             let time_w = ctx.text.measure(Face::Body, &time, 20.0);
             let title_room = (x + w - 18.0 + dx - time_w - 18.0 - text_x).max(80.0);
             let title = ctx.text.fit(Face::Bold, &title, 24.0, title_room);
@@ -151,10 +161,13 @@ impl Screen for Recent {
         }
         widgets::focus_ring(ctx, c, x, hy, w, h, 18.0, 1.0);
 
-        // Pass 3: all text in one font batch.
-        for (text_x, y, right_x, title, status, color, time, fade, shown) in &texts_to_draw {
+        // Pass 3a: all Face::Bold titles and statuses in one font batch.
+        for (text_x, y, _, title, status, color, _, fade, shown) in &texts_to_draw {
             c.text_mid(&ctx.text, Face::Bold, title, *text_x, y + 26.0, 24.0, alpha(cv::TEXT, *fade));
             c.text_mid(&ctx.text, Face::Bold, status, *text_x, y + 56.0, 20.0, alpha(*color, *shown));
+        }
+        // Pass 3b: all Face::Body durations in one font batch.
+        for (_, y, right_x, _, _, _, time, fade, _) in &texts_to_draw {
             c.text_right(&ctx.text, Face::Body, time, *right_x, y + 26.0, 20.0, alpha(cv::SUB, *fade));
         }
         c.unclip();

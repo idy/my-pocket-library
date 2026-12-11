@@ -403,12 +403,18 @@ pub struct Tree {
 /// Every item under `root`, and what the folders above them say of
 /// themselves.
 pub fn walk_all(root: &Path) -> Tree {
+    walk_all_with_dirs(root, true)
+}
+
+/// Like [`walk_all`], optionally skipping reading `.pocket-dir.json` files when
+/// the caller already holds up-to-date directory descriptors.
+pub fn walk_all_with_dirs(root: &Path, read_dirs: bool) -> Tree {
     let mut tree = Tree::default();
-    walk_into(root, "", &mut tree, 0);
+    walk_into(root, "", &mut tree, 0, read_dirs);
     tree
 }
 
-fn walk_into(dir: &Path, rel: &str, tree: &mut Tree, depth: usize) {
+fn walk_into(dir: &Path, rel: &str, tree: &mut Tree, depth: usize, read_dirs: bool) {
     let Ok(entries) = std::fs::read_dir(dir) else { return };
     let mut files = Vec::new();
     let mut folders = Vec::new();
@@ -417,10 +423,18 @@ fn walk_into(dir: &Path, rel: &str, tree: &mut Tree, depth: usize) {
         if name.contains(['\n', '\r']) {
             continue;
         }
-        let path = entry.path();
-        if path.is_dir() && visible(&name) {
+        let (is_dir, is_file) = match entry.file_type() {
+            Ok(ft) if ft.is_dir() => (true, false),
+            Ok(ft) if ft.is_file() => (false, true),
+            Ok(ft) if ft.is_symlink() => {
+                let path = entry.path();
+                (path.is_dir(), path.is_file())
+            }
+            _ => continue,
+        };
+        if is_dir && visible(&name) {
             folders.push(name);
-        } else if path.is_file() {
+        } else if is_file {
             files.push(name);
         }
     }
@@ -444,7 +458,7 @@ fn walk_into(dir: &Path, rel: &str, tree: &mut Tree, depth: usize) {
         if let Some(cover) = files.iter().find(|n| file_type(n) == Some(FileType::Image) && is_cover(n)) {
             tree.covers.insert(rel.to_string(), cover.clone());
         }
-        if files.iter().any(|n| n == ".pocket-dir.json") {
+        if read_dirs && files.iter().any(|n| n == ".pocket-dir.json") {
             if let Some(info) = std::fs::read_to_string(dir.join(".pocket-dir.json")).ok().and_then(|t| dir_info(&t)) {
                 tree.dirs.insert(rel.to_string(), info);
             }
@@ -456,7 +470,7 @@ fn walk_into(dir: &Path, rel: &str, tree: &mut Tree, depth: usize) {
     natural::sort(&mut folders);
     for name in folders {
         let child = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-        walk_into(&dir.join(&name), &child, tree, depth + 1);
+        walk_into(&dir.join(&name), &child, tree, depth + 1, read_dirs);
     }
 }
 

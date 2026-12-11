@@ -248,11 +248,16 @@ impl Worker {
                 (self.api.render)(bitmap, page, 0, 0, pw as c_int, ph as c_int, 0, 0x01);
                 let stride = (self.api.bitmap_stride)(bitmap) as usize;
                 let buffer = (self.api.bitmap_buffer)(bitmap);
-                let mut rgba = Vec::with_capacity(pw as usize * ph as usize * 4);
+                let row_bytes = pw as usize * 4;
+                let mut rgba = vec![0u8; ph as usize * row_bytes];
                 for y in 0..ph as usize {
-                    let row = std::slice::from_raw_parts(buffer.add(y * stride), pw as usize * 4);
-                    for px in row.as_chunks::<4>().0 {
-                        rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+                    let src = std::slice::from_raw_parts(buffer.add(y * stride), row_bytes);
+                    let dst = &mut rgba[y * row_bytes..(y + 1) * row_bytes];
+                    for (s, d) in src.as_chunks::<4>().0.iter().zip(dst.as_chunks_mut::<4>().0.iter_mut()) {
+                        d[0] = s[2];
+                        d[1] = s[1];
+                        d[2] = s[0];
+                        d[3] = 255;
                     }
                 }
                 (self.api.bitmap_destroy)(bitmap);

@@ -5,7 +5,7 @@ use super::covers::Covers;
 use super::gfx::Target;
 use super::input::{Button, Controls};
 use super::profile;
-use super::text::Text;
+use super::text::{Face, Text};
 use super::{browse, playback, reader, transcript, video, widgets};
 use raylib_sys as ffi;
 use shelf::anim::{ease_out_cubic, lerp};
@@ -48,6 +48,16 @@ pub trait Screen {
     fn prepare(&mut self, _ctx: &mut Ctx, _c: &Canvas) {}
 }
 
+#[derive(Clone, Copy)]
+struct PendingScan {
+    mode: Scan,
+    persist: bool,
+    refresh_dirs: bool,
+}
+
+/// Minimum seconds between live UI rescans while a pack unpacks episodes.
+const SETTLED_SCAN_INTERVAL: f64 = 1.5;
+
 pub struct Ctx {
     pub text: Text,
     pub input: Controls,
@@ -67,8 +77,12 @@ pub struct Ctx {
     pub power_events: Vec<PowerEvent>,
     scan: Option<mpsc::Receiver<Result<Index, ScanError>>>,
     pub scan_mode: Option<Scan>,
+    scan_refreshed_dirs: bool,
     /// A scan asked for while another ran, to start when it ends.
-    rescan: bool,
+    pending_scan: Option<PendingScan>,
+    /// Episodes settled while a pack is still streaming; flushed periodically.
+    settled_dirty: bool,
+    last_settled_scan: f64,
     /// Counts library updates, so screens know to look again.
     pub index_generation: u64,
     pub downloads: Downloads,
@@ -89,8 +103,9 @@ impl Ctx {
         if let Err(e) = my_pocket_core::ensure_library_root(&save, None) {
             eprintln!("shelf: cannot create library folder in {}: {e}", save.display());
         }
+        let font_cache = save.join("cache").join("fonts");
         let mut ctx = Ctx {
-            text: Text::new(px_scale, &all_texts()),
+            text: Text::new(px_scale, &all_texts(), Some(&font_cache)),
             input: Controls::new(),
             dt: 0.0,
             time: 0.0,
@@ -107,7 +122,10 @@ impl Ctx {
             power_events: Vec::new(),
             scan: None,
             scan_mode: None,
-            rescan: false,
+            scan_refreshed_dirs: false,
+            pending_scan: None,
+            settled_dirty: false,
+            last_settled_scan: -SETTLED_SCAN_INTERVAL,
             index_generation: 0,
             downloads: online::start_downloads(),
             dl: Status::default(),
@@ -118,6 +136,7 @@ impl Ctx {
             ctx.player_volume = ctx.volume.level() as f64;
         }
         ctx.seed_index_titles();
+        ctx.text.flush();
         ctx.start_scan(Scan::Quick);
         let offline_run =
             std::env::var_os("SHELF_CAPTURE").is_some() || std::env::var_os("SHELF_PROFILE_FRAMES").is_some();
@@ -135,67 +154,92 @@ impl Ctx {
     /// Pre-seeds font atlases with folder and item titles from the library
     /// index so scrolling a CJK shelf never stalls mid-frame on atlas rebuilds.
     fn seed_index_titles(&self) {
-        let mut seed = String::new();
+        let mut titles = String::new();
+        let mut body = String::new();
         let lang = shelf::i18n::code();
-        for (path, dir) in &self.index.dirs {
-            if let Some(t) = dir.title(lang) {
-                seed.push_str(t);
+        for (path, dir) in self.index.dirs.iter() {
+            let dir_lang = dir.language.as_deref().filter(|_| dir.kind == "album").unwrap_or(lang);
+            if let Some(t) = dir.title(dir_lang) {
+                titles.push_str(t);
             }
             if let Some(d) = dir.description(lang) {
-                seed.push_str(d);
+                body.push_str(d);
             }
-            seed.push_str(path.rsplit('/').next().unwrap_or(path));
-            if seed.len() > 8192 {
-                break;
-            }
+            titles.push_str(path.rsplit('/').next().unwrap_or(path));
         }
         for e in self.index.present().take(120) {
-            seed.push_str(&e.title);
-            if seed.len() > 16384 {
+            body.push_str(&e.title);
+            if body.len() > 16384 {
                 break;
             }
         }
-        if !seed.is_empty() {
-            self.text.need(&seed);
+        if !titles.is_empty() {
+            self.text.queue(Face::Title, &titles);
+            self.text.queue_body_and_bold(&titles);
+        }
+        if !body.is_empty() {
+            self.text.queue_body_and_bold(&body);
         }
     }
 
     pub fn start_scan(&mut self, mode: Scan) {
+        self.start_scan_opts(mode, true, true);
+    }
+
+    fn start_scan_opts(&mut self, mode: Scan, persist: bool, refresh_dirs: bool) {
         if self.scan.is_some() {
-            self.rescan = true;
+            let next = match self.pending_scan {
+                Some(prev) => PendingScan {
+                    mode: if prev.mode == Scan::Full || mode == Scan::Full { Scan::Full } else { Scan::Quick },
+                    persist: prev.persist || persist,
+                    refresh_dirs: prev.refresh_dirs || refresh_dirs,
+                },
+                None => PendingScan { mode, persist, refresh_dirs },
+            };
+            self.pending_scan = Some(next);
             return;
         }
         let root = self.root();
+        let save = self.save.clone();
         let (tx, rx) = mpsc::channel();
         let index = self.index.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(index.scan(&root, mode, shelf::now()));
+            let result = index.scan_with_dirs(&root, mode, shelf::now(), refresh_dirs);
+            if persist {
+                if let Ok(ref scanned) = result {
+                    if let Err(e) = scanned.store(&save) {
+                        eprintln!("shelf: cannot write the library index: {e}");
+                    }
+                }
+            }
+            let _ = tx.send(result);
         });
         self.scan = Some(rx);
         self.scan_mode = Some(mode);
+        self.scan_refreshed_dirs = refresh_dirs;
     }
 
     fn poll_scan(&mut self) {
         let Some(rx) = &self.scan else { return };
         let Ok(result) = rx.try_recv() else { return };
         let mode = self.scan_mode.take();
+        let refreshed_dirs = self.scan_refreshed_dirs;
         self.scan = None;
         if let Ok(index) = result {
             let found = index.present().count();
             if mode == Some(Scan::Full) {
                 self.covers.clear();
-                let _ = std::fs::remove_dir_all(self.save.join("cache"));
+                let _ = std::fs::remove_dir_all(self.save.join("cache").join("covers"));
                 self.toast(format!("{} {found} {}", t("added"), t("items")));
-            }
-            if let Err(e) = index.store(&self.save) {
-                eprintln!("shelf: cannot write the library index: {e}");
             }
             self.index = index;
             self.index_generation += 1;
-            self.seed_index_titles();
+            if refreshed_dirs || mode == Some(Scan::Full) {
+                self.seed_index_titles();
+            }
         }
-        if std::mem::take(&mut self.rescan) {
-            self.start_scan(Scan::Quick);
+        if let Some(next) = self.pending_scan.take() {
+            self.start_scan_opts(next.mode, next.persist, next.refresh_dirs);
         }
     }
 
@@ -218,7 +262,8 @@ impl Ctx {
     /// Notices what the downloads finished since the last frame.
     fn poll_downloads(&mut self) {
         let status = self.downloads.status();
-        let changed = status.finished != self.dl.finished || status.settled != self.dl.settled;
+        let finished = status.finished != self.dl.finished;
+        let settled = status.settled != self.dl.settled;
         let synced = status.synced != self.dl.synced;
         for (_, failure) in &status.failures {
             let text = match failure {
@@ -233,8 +278,17 @@ impl Ctx {
             self.toast(t("synced"));
         }
         self.dl = status;
-        if changed {
-            self.start_scan(Scan::Quick);
+        if finished {
+            self.settled_dirty = false;
+            self.last_settled_scan = self.time;
+            self.start_scan_opts(Scan::Quick, true, synced || self.index.dirs.is_empty());
+        } else if settled {
+            self.settled_dirty = true;
+        }
+        if self.settled_dirty && self.scan.is_none() && (self.time - self.last_settled_scan >= SETTLED_SCAN_INTERVAL) {
+            self.settled_dirty = false;
+            self.last_settled_scan = self.time;
+            self.start_scan_opts(Scan::Quick, false, false);
         }
     }
 
@@ -494,6 +548,7 @@ impl App {
                     let c = Canvas::now();
                     let mut target = Self::target(&mut None, &c);
                     old.prepare(&mut self.ctx, &c);
+                    self.ctx.text.flush();
                     Self::paint(&mut self.ctx, old.as_mut(), &mut target, &c);
                     Some(target)
                 };
@@ -529,6 +584,7 @@ impl App {
         for screen in &mut self.stack[shown..] {
             screen.prepare(&mut self.ctx, &c);
         }
+        self.ctx.text.flush();
         let t = self.moving.as_ref().map_or(1.0, |m| ((self.ctx.time - m.start) / MOVE_SECONDS) as f32);
         if t >= 1.0 || dark {
             self.moving = None;

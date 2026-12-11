@@ -78,6 +78,7 @@ pub struct Playback {
     age: f32,
     /// 1 while playing, 0 when paused; the cover sways with it.
     beat: Spring,
+    seeded_text: bool,
 }
 
 impl Playback {
@@ -118,6 +119,7 @@ impl Playback {
             rows: List::new(ROWS),
             age: 0.0,
             beat: Spring::new(0.0),
+            seeded_text: false,
         };
         p.rows.jump(current, p.queue.len());
         p.play(ctx, current, start);
@@ -312,6 +314,17 @@ impl Screen for Playback {
         Nav::Stay
     }
 
+    fn prepare(&mut self, ctx: &mut Ctx, _c: &Canvas) {
+        if self.seeded_text {
+            return;
+        }
+        self.seeded_text = true;
+        ctx.text.queue(Face::Title, &self.entry.title);
+        for q in &self.queue {
+            ctx.text.queue(Face::Body, &q.title);
+        }
+    }
+
     fn draw(&mut self, ctx: &mut Ctx, c: &Canvas) {
         if self.lock.dark() {
             return;
@@ -383,10 +396,8 @@ impl Screen for Playback {
         let right_edge = frame_x + frame_w;
         let x = rx + outer + 16.0;
         let info_w = (right_edge - x).max(80.0);
-        ctx.text.need(&self.entry.title);
         let title = ctx.text.fit(Face::Title, &self.entry.title, 24.0, info_w);
         c.text_mid(&ctx.text, Face::Title, &title, x, 46.0, 24.0, cv::TEXT);
-        ctx.text.need(&item.title);
         let now = ctx.text.fit(Face::Body, &item.title, 20.0, info_w);
         c.text_mid(&ctx.text, Face::Body, &now, x, 78.0, 20.0, cv::ACCENT_HI);
         let mut extras = vec![format!("{} / {}", self.current + 1, self.queue.len()), speed_label(self.rate)];
@@ -433,7 +444,6 @@ impl Screen for Playback {
             if !(current && playing) {
                 c.text_center(&ctx.text, Face::Body, &format!("{}", k + 1), list_x + 24.0, ry, 18.0, cv::FAINT);
             }
-            ctx.text.need(&q.title);
             let label = ctx.text.fit(Face::Body, &q.title, 21.0, lw - 64.0);
             let color = if current { cv::ACCENT_HI } else { cv::TEXT };
             c.text_mid(&ctx.text, Face::Body, &label, list_x + 50.0, ry, 21.0, color);

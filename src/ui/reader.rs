@@ -11,18 +11,22 @@ use super::playback::{self, speed_label, SPEEDS};
 use super::session::Session;
 use super::text::Face;
 use super::widgets::{self, Menu, MenuAction};
-use shelf::anim::Spring;
 use raylib_sys::Texture2D;
+use shelf::anim::Spring;
 use shelf::gst::Player;
 use shelf::i18n::{clock, t};
 use shelf::index::Entry;
 use shelf::pdf::{self, Fit, Reply};
 use shelf::power::Hold;
 use shelf::progress::{Mode, Position};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 const TAG_CURRENT: u64 = 1;
-const TAG_NEAR: u64 = 2;
+const TAG_NEXT: u64 = 2;
+const TAG_PREV: u64 = 3;
+const TAG_NEXT2: u64 = 4;
+const TAG_COUNT: u64 = 100;
+const TAG_IMAGE_BASE: u64 = 10_000;
 const OVERLAY: f64 = 3.0;
 const SCROLL_STEP: f32 = 140.0;
 
@@ -41,7 +45,8 @@ pub struct Reader {
     fit: Fit,
     scroll: f32,
     textures: HashMap<(u32, u8), Texture2D>,
-    asked: HashSet<(u32, u8)>,
+    /// In-flight page requests keyed by tag so superseded PDF tags never leak.
+    asked: HashMap<u64, (u32, u8)>,
     loader: Option<Loader>,
     player: Option<Player>,
     /// The track playing, as an index into the entry's tracks.
@@ -61,6 +66,7 @@ pub struct Reader {
     /// Physical render box `(w, h)` last used for PDF/image rendering; if the
     /// window is resized significantly, textures re-render sharply.
     render_box: (u32, u32),
+    seeded_text: bool,
 }
 
 impl Reader {
@@ -81,7 +87,7 @@ impl Reader {
             fit: Fit::Page,
             scroll: 0.0,
             textures: HashMap::new(),
-            asked: HashSet::new(),
+            asked: HashMap::new(),
             loader: (!entry.pages.is_empty()).then(Loader::start),
             player: None,
             track: None,
@@ -96,16 +102,11 @@ impl Reader {
             flip: Spring::soft(0.0),
             failed: None,
             render_box: Self::current_box(),
+            seeded_text: false,
         };
         if let Some(path) = r.pdf_path(ctx) {
-            ctx.renderer.request(pdf::Request {
-                path,
-                page: 0,
-                width: 0,
-                height: 0,
-                fit: Fit::Page,
-                tag: TAG_CURRENT + 100,
-            });
+            ctx.renderer.request(pdf::Request { path, page: 0, width: 0, height: 0, fit: Fit::Page, tag: TAG_COUNT });
+            r.ask(ctx, r.page, TAG_CURRENT);
         }
         if r.pages > 0 {
             r.page = r.page.min(r.pages);
@@ -138,16 +139,17 @@ impl Reader {
             return;
         }
         let key = (page, fit_index(self.fit));
-        if self.textures.contains_key(&key) || self.asked.contains(&key) {
+        if self.textures.contains_key(&key) || self.asked.values().any(|&v| v == key) {
             return;
         }
         let (width, height) = self.box_size(self.fit);
         if let Some(path) = self.pdf_path(ctx) {
-            self.asked.insert(key);
+            self.asked.insert(tag, key);
             ctx.renderer.request(pdf::Request { path, page, width, height, fit: self.fit, tag });
         } else if let (Some(loader), Some(file)) = (&self.loader, self.entry.pages.get(page as usize - 1)) {
             if let Some(path) = ctx.entry_path(&self.entry, file) {
-                self.asked.insert(key);
+                let img_tag = TAG_IMAGE_BASE + page as u64 * 2 + key.1 as u64;
+                self.asked.insert(img_tag, key);
                 let max = match self.fit {
                     Fit::Page => (width, height),
                     Fit::Width => (width, 1 << 14),
@@ -177,7 +179,7 @@ impl Reader {
             }
             Reply::Page { request, image } if Some(&request.path) == path.as_ref() && request.tag < 1000 => {
                 let key = (request.page, fit_index(request.fit));
-                self.asked.remove(&key);
+                self.asked.retain(|_, v| *v != key);
                 let tex = gfx::texture_from_rgba(image.width, image.height, &image.rgba);
                 if let Some(old) = self.textures.insert(key, tex) {
                     gfx::unload(old);
@@ -185,7 +187,8 @@ impl Reader {
                 false
             }
             Reply::Failed { request, error } if Some(&request.path) == path.as_ref() && request.tag < 1000 => {
-                self.asked.remove(&(request.page, fit_index(request.fit)));
+                let key = (request.page, fit_index(request.fit));
+                self.asked.retain(|_, v| *v != key);
                 self.failed = Some(error.clone());
                 false
             }
@@ -199,7 +202,7 @@ impl Reader {
                 else {
                     continue;
                 };
-                self.asked.remove(&(page, fit));
+                self.asked.retain(|_, v| *v != (page, fit));
                 match done.pixels {
                     Some(px) => {
                         let tex = gfx::texture_from_rgba(px.width, px.height, &px.rgba);
@@ -212,20 +215,26 @@ impl Reader {
             }
         }
         let (page, fit) = (self.page, fit_index(self.fit));
+        let radius = if self.fit == Fit::Page { 2 } else { 1 };
         let stale: Vec<(u32, u8)> =
-            self.textures.keys().filter(|(p, f)| *f != fit || p.abs_diff(page) > 1).copied().collect();
+            self.textures.keys().filter(|(p, f)| *f != fit || p.abs_diff(page) > radius).copied().collect();
         for key in stale {
             if let Some(tex) = self.textures.remove(&key) {
                 gfx::unload(tex);
             }
         }
-        self.ask(ctx, page, TAG_CURRENT);
+        // Push lowest-priority prefetches first because `pdf::Renderer` serves
+        // its queue LIFO: current page always renders first, then next page.
         if self.textures.contains_key(&(page, fit)) {
-            self.ask(ctx, page + 1, TAG_NEAR);
-            if page > 1 {
-                self.ask(ctx, page - 1, TAG_NEAR + 2);
+            if self.fit == Fit::Page {
+                self.ask(ctx, page + 2, TAG_NEXT2);
             }
+            if page > 1 {
+                self.ask(ctx, page - 1, TAG_PREV);
+            }
+            self.ask(ctx, page + 1, TAG_NEXT);
         }
+        self.ask(ctx, page, TAG_CURRENT);
     }
 
     fn page_tracks(&self, page: u32) -> Vec<usize> {
@@ -493,6 +502,21 @@ impl Screen for Reader {
         Nav::Stay
     }
 
+    fn prepare(&mut self, ctx: &mut Ctx, _c: &Canvas) {
+        if self.seeded_text {
+            return;
+        }
+        self.seeded_text = true;
+        ctx.text.queue(Face::Bold, &self.entry.title);
+        let lang = shelf::i18n::lang();
+        for tr in &self.entry.tracks {
+            if !tr.title.is_empty() {
+                let label = shelf::i18n::track_label(lang, tr.page, tr.part, &tr.title);
+                ctx.text.queue(Face::Body, &label);
+            }
+        }
+    }
+
     fn draw(&mut self, ctx: &mut Ctx, c: &Canvas) {
         c.fill(0.0, 0.0, c.w(), c.h(), 0.0, cv::rgb(0x2a2d33));
         match self.current(c) {
@@ -552,7 +576,6 @@ impl Screen for Reader {
             },
             None => {
                 let s = self.failed.clone().unwrap_or_else(|| "…".into());
-                ctx.text.need(&s);
                 c.text_center(&ctx.text, Face::Body, &s, c.w() / 2.0, c.h() / 2.0, 18.0, cv::DIM);
             }
         }
@@ -564,8 +587,8 @@ impl Screen for Reader {
             c.gradient_v(0.0, c.h() - 100.0, c.w(), 100.0, alpha(cv::BLACK, 0.0), alpha(cv::BLACK, 0.8 * show));
             let total = if self.pages > 0 { self.pages.to_string() } else { "…".into() };
             let pages = format!("{} / {total}", self.page);
-            let left = c.text_right(&ctx.text, Face::Bold, &pages, c.w() - 24.0, 30.0, 22.0, alpha(cv::ACCENT_HI, show));
-            ctx.text.need(&self.entry.title);
+            let left =
+                c.text_right(&ctx.text, Face::Bold, &pages, c.w() - 24.0, 30.0, 22.0, alpha(cv::ACCENT_HI, show));
             let title = ctx.text.fit(Face::Bold, &self.entry.title, 22.0, left - 24.0 - 24.0);
             c.text_mid(&ctx.text, Face::Bold, &title, 24.0, 30.0, 22.0, alpha(cv::TEXT, show));
             let audio = self.track.map(|i| {
@@ -584,7 +607,6 @@ impl Screen for Reader {
             }
             let audio_y = c.h() - 76.0;
             if let (Some(title), Some(p)) = (audio, &self.player) {
-                ctx.text.need(&title);
                 let label = format!("{title}  {}", clock(p.position()));
                 let label = ctx.text.fit(Face::Body, &label, 20.0, (c.w() - 48.0).min(640.0));
                 c.text_right(&ctx.text, Face::Body, &label, c.w() - 24.0, audio_y, 20.0, alpha(cv::ACCENT_HI, show));

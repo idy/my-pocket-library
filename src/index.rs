@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub const FILE: &str = "library.jsonl";
 
@@ -109,6 +110,17 @@ struct Header {
     dirs: BTreeMap<String, Dir>,
 }
 
+#[derive(Serialize)]
+struct HeaderRef<'a> {
+    shelf: u32,
+    root: &'a str,
+    scanned: i64,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    folders: &'a BTreeMap<String, FolderCover>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    dirs: &'a BTreeMap<String, Dir>,
+}
+
 /// A folder's own cover picture, for folders above items.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FolderCover {
@@ -132,7 +144,9 @@ pub struct Index {
     /// Covers of the folders above items, by folder path.
     pub folders: BTreeMap<String, FolderCover>,
     /// What folders say of themselves in `.pocket-dir.json`, by path.
-    pub dirs: BTreeMap<String, Dir>,
+    /// Shared via `Arc` so spawning background scans never deep-clones the full
+    /// multi-megabyte catalogue on the UI thread.
+    pub dirs: Arc<BTreeMap<String, Dir>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -163,24 +177,33 @@ impl Index {
             return Index::default();
         };
         let entries = lines.filter_map(|l| serde_json::from_str::<Entry>(l).ok()).collect();
-        Index { root: header.root.into(), scanned: header.scanned, entries, folders: header.folders, dirs: header.dirs }
+        Index {
+            root: header.root.into(),
+            scanned: header.scanned,
+            entries,
+            folders: header.folders,
+            dirs: Arc::new(header.dirs),
+        }
     }
 
     pub fn store(&self, save: &Path) -> std::io::Result<()> {
         std::fs::create_dir_all(save)?;
         let tmp = save.join(format!("{FILE}.new"));
         {
-            let mut out = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
-            let header = Header {
+            let mut out = std::io::BufWriter::with_capacity(64 << 10, std::fs::File::create(&tmp)?);
+            let root = self.root.to_string_lossy();
+            let header = HeaderRef {
                 shelf: 1,
-                root: self.root.to_string_lossy().into_owned(),
+                root: root.as_ref(),
                 scanned: self.scanned,
-                folders: self.folders.clone(),
-                dirs: self.dirs.clone(),
+                folders: &self.folders,
+                dirs: &self.dirs,
             };
-            writeln!(out, "{}", serde_json::to_string(&header)?)?;
+            serde_json::to_writer(&mut out, &header)?;
+            out.write_all(b"\n")?;
             for entry in &self.entries {
-                writeln!(out, "{}", serde_json::to_string(entry)?)?;
+                serde_json::to_writer(&mut out, entry)?;
+                out.write_all(b"\n")?;
             }
             out.into_inner().map_err(|e| e.into_error())?.sync_all()?;
         }
@@ -209,10 +232,18 @@ impl Index {
 
     /// Scans `root`, reusing what this index knows of it.
     pub fn scan(&self, root: &Path, mode: Scan, now: i64) -> Result<Index, ScanError> {
+        self.scan_with_dirs(root, mode, now, true)
+    }
+
+    /// Scans `root`, optionally skipping `.pocket-dir.json` reads and reusing
+    /// `self.dirs` when `refresh_dirs` is `false` (e.g. after episode downloads
+    /// that only add episode folders without modifying catalogue descriptors).
+    pub fn scan_with_dirs(&self, root: &Path, mode: Scan, now: i64, refresh_dirs: bool) -> Result<Index, ScanError> {
         if !root.is_dir() {
             return Err(ScanError::Offline);
         }
         let same_root = self.root == root;
+        let read_dirs = refresh_dirs || !same_root || mode == Scan::Full || self.dirs.is_empty();
         let known: HashMap<(String, String), &FileRec> = if same_root && mode == Scan::Quick {
             self.entries
                 .iter()
@@ -223,7 +254,7 @@ impl Index {
             HashMap::new()
         };
         let mut entries = Vec::new();
-        let tree = library::walk_all(root);
+        let tree = library::walk_all_with_dirs(root, read_dirs);
         for found in tree.items {
             if let Some(entry) = entry_for(root, found, &known, now) {
                 entries.push(entry);
@@ -263,7 +294,8 @@ impl Index {
                 }
             }
         }
-        Ok(Index { root: root.to_path_buf(), scanned: now, entries, folders, dirs: tree.dirs })
+        let dirs = if read_dirs { Arc::new(tree.dirs) } else { Arc::clone(&self.dirs) };
+        Ok(Index { root: root.to_path_buf(), scanned: now, entries, folders, dirs })
     }
 
     /// The folder at `path`'s title: its `.pocket-dir.json` title in `lang`,
@@ -298,12 +330,20 @@ impl Index {
     pub fn remote_episodes(&self, path: &str) -> Vec<(&str, &Episode)> {
         let here: HashSet<&str> = self.present().map(|e| e.path.as_str()).collect();
         let within = |k: &str| path.is_empty() || k == path || k.strip_prefix(path).is_some_and(|r| r.starts_with('/'));
-        self.dirs
-            .iter()
-            .filter(|(k, d)| d.kind == "album" && within(k))
-            .flat_map(|(k, d)| d.episodes.iter().map(move |e| (k.as_str(), e)))
-            .filter(|(k, e)| !here.contains(format!("{k}/{}", e.dir).as_str()))
-            .collect()
+        let mut out = Vec::new();
+        let mut buf = String::new();
+        for (k, d) in self.dirs.iter().filter(|(k, d)| d.kind == "album" && within(k)) {
+            for e in &d.episodes {
+                buf.clear();
+                buf.push_str(k);
+                buf.push('/');
+                buf.push_str(&e.dir);
+                if !here.contains(buf.as_str()) {
+                    out.push((k.as_str(), e));
+                }
+            }
+        }
+        out
     }
 
     /// The items inside the folder at `path` (`""` for the root), at any depth.
@@ -449,5 +489,32 @@ mod tests {
         assert_eq!(switched.entries.len(), 1, "another root starts a fresh index");
         std::fs::remove_dir_all(root).unwrap();
         std::fs::remove_dir_all(other).unwrap();
+    }
+
+    #[test]
+    fn quick_scan_without_dir_refresh_reuses_dirs_and_finds_new_episodes() {
+        let root = tmp("reuse-dirs");
+        let save = tmp("reuse-dirs-save");
+        put(
+            &root,
+            "Album/.pocket-dir.json",
+            br#"{"kind":"album","episodes":[{"dir":"001","title":"One","files":[]},{"dir":"002","title":"Two","files":[]}]}"#,
+        );
+        put(&root, "Album/001/a.mp3", b"one");
+        let first = Index::default().scan(&root, Scan::Quick, 1).unwrap();
+        assert_eq!(first.remote_episodes("").len(), 1);
+        assert_eq!(first.remote_episodes("")[0].1.dir, "002");
+
+        // Newly unpacked episode appears without re-reading `.pocket-dir.json`.
+        put(&root, "Album/002/b.mp3", b"two");
+        let incremental = first.scan_with_dirs(&root, Scan::Quick, 2, false).unwrap();
+        assert!(Arc::ptr_eq(&first.dirs, &incremental.dirs), "reuses shared dirs Arc");
+        assert_eq!(incremental.present().count(), 2);
+        assert!(incremental.remote_episodes("").is_empty());
+
+        incremental.store(&save).unwrap();
+        assert_eq!(Index::load(&save), incremental);
+        std::fs::remove_dir_all(root).unwrap();
+        std::fs::remove_dir_all(save).unwrap();
     }
 }
