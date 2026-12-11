@@ -161,7 +161,6 @@ impl Screen for Options {
             if !focused && !info {
                 c.fill(x + dx, y, w, h, 14.0, alpha(cv::SURFACE, 0.55 * shown));
             }
-            ctx.text.need(value);
             let changes = matches!(*key, "lock_after" | "bedtime");
             let lw = ctx.text.measure(Face::Body, t(key), 21.0);
             let right = x + w - 22.0 + dx - if focused && changes { 22.0 } else { 0.0 };
@@ -179,10 +178,13 @@ impl Screen for Options {
         // Pass 2: SDF focus ring.
         widgets::focus_ring(ctx, c, x, hy, w, h, 14.0, 1.0);
 
-        // Pass 3: all labels and values in one font batch.
-        for (lx, cy, key, shown_value, right, size, shown, focused, info) in &prepared {
+        // Pass 3a: all labels (Face::Body) in one font batch.
+        for (lx, cy, key, _, _, _, shown, _, info) in &prepared {
             let label = if *info { cv::SUB } else { cv::TEXT };
             c.text_mid(&ctx.text, Face::Body, t(key), *lx, *cy, 21.0, alpha(label, *shown));
+        }
+        // Pass 3b: all values (Face::Bold) in one font batch.
+        for (_, cy, _, shown_value, right, size, shown, focused, _) in &prepared {
             let color = if *focused { cv::ACCENT_HI } else { cv::SUB };
             c.text_right(&ctx.text, Face::Bold, shown_value, *right, *cy, *size, alpha(color, *shown));
         }

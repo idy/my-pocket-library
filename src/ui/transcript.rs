@@ -91,7 +91,12 @@ fn read(path: Option<PathBuf>) -> Option<String> {
 
 impl Transcript {
     pub fn open(ctx: &mut Ctx, entry: &Entry) -> Option<Transcript> {
-        let cues = entry.subtitles.as_ref().and_then(|f| read(ctx.entry_path(entry, f))).map(|s| srt::parse(&s)).unwrap_or_default();
+        let cues = entry
+            .subtitles
+            .as_ref()
+            .and_then(|f| read(ctx.entry_path(entry, f)))
+            .map(|s| srt::parse(&s))
+            .unwrap_or_default();
         let paragraphs: Vec<String> = if cues.is_empty() {
             let text = entry.article.as_ref().and_then(|f| read(ctx.entry_path(entry, f))).unwrap_or_default();
             text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
@@ -105,11 +110,18 @@ impl Transcript {
         let paths: Vec<Option<PathBuf>> = entry.tracks.iter().map(|tr| ctx.entry_path(entry, &tr.file)).collect();
         let lengths = paths
             .iter()
-            .map(|p| p.as_ref().filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp3"))).and_then(|p| shelf::mp3::duration(p)))
+            .map(|p| {
+                p.as_ref()
+                    .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp3")))
+                    .and_then(|p| shelf::mp3::duration(p))
+            })
             .collect();
         let session = Session::open(ctx, entry, Mode::Read);
         let pos = session.pos.clone();
-        let at = pos.track.as_ref().and_then(|id| entry.tracks.iter().position(|tr| entry.file_id(&tr.file) == Some(id.as_str())));
+        let at = pos
+            .track
+            .as_ref()
+            .and_then(|id| entry.tracks.iter().position(|tr| entry.file_id(&tr.file) == Some(id.as_str())));
         let mut r = Transcript {
             entry: entry.clone(),
             session,
@@ -303,14 +315,19 @@ impl Transcript {
         }
         self.blocks.clear();
         self.layout_width = width;
-        let texts: Vec<&String> =
-            if self.cues.is_empty() { self.paragraphs.iter().collect() } else { self.cues.iter().map(|c| &c.text).collect() };
-        let all: String = texts.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(" ");
-        ctx.text.need(&all);
+        let texts: Vec<&String> = if self.cues.is_empty() {
+            self.paragraphs.iter().collect()
+        } else {
+            self.cues.iter().map(|c| &c.text).collect()
+        };
+        for text in &texts {
+            ctx.text.queue(Face::Subtitle, text);
+        }
+        ctx.text.flush();
         let mut y = 0.0;
         let size = if self.cues.is_empty() { SIZE } else { BIG };
         for text in texts {
-            let lines = ctx.text.wrap(Face::Body, text, size, width);
+            let lines = ctx.text.wrap(Face::Subtitle, text, size, width);
             let h = lines.len() as f32 * LINE;
             self.blocks.push(Block { lines, y, h });
             y += h + GAP;
@@ -371,7 +388,13 @@ impl Screen for Transcript {
             } else if right || down {
                 self.step_line(ctx, 1);
             }
-            let shoulder = if ctx.input.pressed(Button::R) { 1 } else if ctx.input.pressed(Button::L) { -1 } else { 0 };
+            let shoulder = if ctx.input.pressed(Button::R) {
+                1
+            } else if ctx.input.pressed(Button::L) {
+                -1
+            } else {
+                0
+            };
             if shoulder != 0 && !self.entry.tracks.is_empty() {
                 let next = (self.track as i32 + shoulder).clamp(0, self.entry.tracks.len() as i32 - 1) as usize;
                 self.looping = None;
@@ -412,13 +435,18 @@ impl Screen for Transcript {
         Nav::Stay
     }
 
+    fn prepare(&mut self, ctx: &mut Ctx, c: &Canvas) {
+        ctx.text.queue(Face::Bold, &self.entry.title);
+        let (_, col_width, _) = column(c);
+        self.lay_out(ctx, col_width);
+    }
+
     fn draw(&mut self, ctx: &mut Ctx, c: &Canvas) {
         let (col_left, col_width, bottom) = column(c);
         self.lay_out(ctx, col_width);
         let total = self.total();
         let time = if total > 0.0 { format!("{} / {}", clock(self.now()), clock(total)) } else { String::new() };
         let left = c.text_right(&ctx.text, Face::Body, &time, c.w() - 24.0, 32.0, 20.0, cv::ACCENT_HI);
-        ctx.text.need(&self.entry.title);
         let title = ctx.text.fit(Face::Bold, &self.entry.title, 24.0, left - 24.0 - 24.0);
         c.text_mid(&ctx.text, Face::Bold, &title, 24.0, 32.0, 24.0, cv::TEXT);
         c.clip(0.0, TOP, c.w(), bottom - TOP);
@@ -430,7 +458,7 @@ impl Screen for Transcript {
                 }
                 for (k, line) in block.lines.iter().enumerate() {
                     let cy = y + LINE * (k as f32 + 0.5);
-                    c.text_mid(&ctx.text, Face::Body, line, col_left, cy, SIZE, alpha(cv::HINT, edge(cy, bottom)));
+                    c.text_mid(&ctx.text, Face::Subtitle, line, col_left, cy, SIZE, alpha(cv::HINT, edge(cy, bottom)));
                 }
             }
         } else if !self.blocks.is_empty() {
@@ -469,7 +497,7 @@ impl Screen for Transcript {
                 let color = cv::mix(alpha(cv::SUB, 0.5), cv::TEXT, lit);
                 for (j, line) in b.lines.iter().enumerate() {
                     let cy = top + BIG_LINE * k * (j as f32 + 0.5);
-                    c.text_mid(&ctx.text, Face::Body, line, col_left, cy, BIG * k, alpha(color, edge(cy, bottom)));
+                    c.text_mid(&ctx.text, Face::Subtitle, line, col_left, cy, BIG * k, alpha(color, edge(cy, bottom)));
                 }
             }
         }
@@ -505,7 +533,10 @@ impl Screen for Transcript {
         self.session.mode = Mode::Read;
         let Some(r) = ctx.progress.get(&self.entry.id) else { return };
         let pos = r.pos.clone();
-        let at = pos.track.as_ref().and_then(|id| self.entry.tracks.iter().position(|tr| self.entry.file_id(&tr.file) == Some(id.as_str())));
+        let at = pos
+            .track
+            .as_ref()
+            .and_then(|id| self.entry.tracks.iter().position(|tr| self.entry.file_id(&tr.file) == Some(id.as_str())));
         if let Some(index) = at {
             self.start(ctx, index, pos.sec.unwrap_or(0.0), false);
         }

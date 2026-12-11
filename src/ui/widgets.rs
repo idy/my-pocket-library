@@ -6,7 +6,7 @@
 #![allow(clippy::too_many_arguments)]
 
 use super::app::Ctx;
-use super::canvas::{self as cv, alpha, Canvas};
+use super::canvas::{self as cv, alpha, Canvas, RingSpec};
 use super::covers::RING_PAD;
 use super::input::Button;
 use super::text::Face;
@@ -106,14 +106,19 @@ pub fn hints_faded(ctx: &Ctx, c: &Canvas, items: &[(&str, &str)], a: f32) {
         glyph_shape(c, key, gx, cy, gw, a);
     }
 
-    // Pass 2: all button glyph letters and hint labels in one font batch.
-    let label_col = alpha(cv::HINT, a);
-    for &(key, label, gx, gw, lx) in &left_layout {
+    // Pass 2a: all Face::Bold button glyphs in one font batch.
+    for &(key, _, gx, gw, _) in &left_layout {
         glyph_text(ctx, c, key, gx, cy, gw, a);
+    }
+    if let Some((key, _, gx, gw, _)) = back {
+        glyph_text(ctx, c, key, gx, cy, gw, a);
+    }
+    // Pass 2b: all Face::Body hint labels in one font batch.
+    let label_col = alpha(cv::HINT, a);
+    for &(_, label, _, _, lx) in &left_layout {
         c.text_mid(&ctx.text, Face::Body, label, lx, cy, 20.0, label_col);
     }
-    if let Some((key, label, gx, gw, lx)) = back {
-        glyph_text(ctx, c, key, gx, cy, gw, a);
+    if let Some((_, label, _, _, lx)) = back {
         c.text_mid(&ctx.text, Face::Body, label, lx, cy, 20.0, label_col);
     }
 }
@@ -125,8 +130,6 @@ pub fn title(ctx: &mut Ctx, c: &Canvas, main: &str, rest: &str) {
 
 /// A screen's title, kept left of `right`.
 pub fn title_to(ctx: &mut Ctx, c: &Canvas, main: &str, rest: &str, right: f32) {
-    ctx.text.need(main);
-    ctx.text.need(rest);
     let max_main = (right - 24.0).min(c.w() * 0.65);
     let main = ctx.text.fit(Face::Title, main, 32.0, max_main);
     let w = c.text_mid(&ctx.text, Face::Title, &main, 24.0, 40.0, 32.0, cv::TEXT);
@@ -141,8 +144,6 @@ pub fn title_to(ctx: &mut Ctx, c: &Canvas, main: &str, rest: &str, right: f32) {
 
 /// A short message in the middle of an empty screen.
 pub fn message(ctx: &mut Ctx, c: &Canvas, title: &str, hint: &str) {
-    ctx.text.need(title);
-    ctx.text.need(hint);
     let max_w = (c.w() - 50.0).min(640.0);
     let cy = c.h() * 0.45;
     let title = ctx.text.fit(Face::Bold, title, 26.0, max_w);
@@ -288,25 +289,70 @@ pub fn download_icon(c: &Canvas, cx: f32, cy: f32, s: f32, color: Color) {
     c.line(cx - s * 0.3, cy + s * 0.36, cx + s * 0.3, cy + s * 0.36, t, color);
 }
 
-/// A round badge at (cx, cy) for an online download: a cloud while it is
-/// not asked for, a ring filling up while it comes, `icon` drawn inside.
-/// `state` is what [`shelf::online::Status::wanted`] says.
-pub fn download_badge(c: &Canvas, cx: f32, cy: f32, r: f32, state: Option<Option<f32>>, time: f64, big: bool) {
-    c.circle(cx, cy, r, alpha(cv::BLACK, 0.58));
+/// Draws only the ShapeAtlas primitives of a download badge (backing circle +
+/// cloud/download icon), so many badges batch with row fills before rings draw.
+pub fn download_badge_shapes(c: &Canvas, cx: f32, cy: f32, r: f32, state: Option<Option<f32>>, big: bool, a: f32) {
+    if a <= 0.0 || r <= 0.0 {
+        return;
+    }
+    c.circle(cx, cy, r, alpha(cv::BLACK, 0.58 * a));
+    let white = alpha(cv::WHITE, a);
     match state {
-        None if big => download_icon(c, cx, cy, r * 1.15, cv::WHITE),
-        None => cloud_icon(c, cx, cy, r * 1.25, cv::WHITE),
-        Some(done) => {
-            let w = (r * 0.16).max(3.0);
-            c.ring(cx, cy, r - w, r, 0.0, 360.0, alpha(cv::WHITE, 0.22));
-            match done {
-                Some(f) => c.ring_capped(cx, cy, r - w, r, -90.0, -90.0 + 360.0 * f.max(0.02), cv::ACCENT),
-                None => {
-                    let a = (time * 240.0 % 360.0) as f32;
-                    c.ring_capped(cx, cy, r - w, r, a, a + 70.0, cv::ACCENT_HI);
-                }
-            }
-            download_icon(c, cx, cy, r * 0.95, cv::WHITE);
+        None if big => download_icon(c, cx, cy, r * 1.15, white),
+        None => cloud_icon(c, cx, cy, r * 1.25, white),
+        Some(_) => download_icon(c, cx, cy, r * 0.95, white),
+    }
+}
+
+/// Appends the SDF progress/spinner rings for an active download badge so a
+/// screen can draw every badge's rings in one batched [`Canvas::draw_rings`] pass.
+pub fn download_badge_rings(
+    rings: &mut Vec<RingSpec>,
+    cx: f32,
+    cy: f32,
+    r: f32,
+    state: Option<Option<f32>>,
+    time: f64,
+    a: f32,
+) {
+    let Some(done) = state else { return };
+    if a <= 0.0 || r <= 0.0 {
+        return;
+    }
+    let w = (r * 0.16).max(3.0);
+    rings.push(RingSpec {
+        cx,
+        cy,
+        inner: r - w,
+        outer: r,
+        start: 0.0,
+        end: 360.0,
+        color: alpha(cv::WHITE, 0.22 * a),
+        round_caps: false,
+    });
+    match done {
+        Some(f) => rings.push(RingSpec {
+            cx,
+            cy,
+            inner: r - w,
+            outer: r,
+            start: -90.0,
+            end: -90.0 + 360.0 * f.max(0.02),
+            color: alpha(cv::ACCENT, a),
+            round_caps: true,
+        }),
+        None => {
+            let deg = (time * 240.0 % 360.0) as f32;
+            rings.push(RingSpec {
+                cx,
+                cy,
+                inner: r - w,
+                outer: r,
+                start: deg,
+                end: deg + 70.0,
+                color: alpha(cv::ACCENT_HI, a),
+                round_caps: true,
+            });
         }
     }
 }
@@ -475,11 +521,15 @@ impl Menu {
         // Pass 2: SDF focus ring.
         focus_ring(ctx, &p, x + 12.0, hy, w - 24.0, MENU_ROW - 6.0, 16.0, e);
 
-        // Pass 3: all menu text labels in one font batch.
-        for (n, (key, value)) in self.items.iter().enumerate() {
+        // Pass 3a: all menu keys (Face::Body) in one font batch.
+        for (n, (key, _)) in self.items.iter().enumerate() {
+            let cy = y + 14.0 + MENU_ROW * n as f32 + (MENU_ROW - 6.0) / 2.0;
+            p.text_mid(&ctx.text, Face::Body, shelf::i18n::t(key), x + 32.0, cy, 22.0, alpha(cv::TEXT, e));
+        }
+        // Pass 3b: all menu values (Face::Bold) in one font batch.
+        for (n, (_, value)) in self.items.iter().enumerate() {
             let cy = y + 14.0 + MENU_ROW * n as f32 + (MENU_ROW - 6.0) / 2.0;
             let focused = n == self.focus;
-            p.text_mid(&ctx.text, Face::Body, shelf::i18n::t(key), x + 32.0, cy, 22.0, alpha(cv::TEXT, e));
             let color = alpha(if focused { cv::ACCENT_HI } else { cv::SUB }, e);
             p.text_right(&ctx.text, Face::Bold, value, right - if focused { 20.0 } else { 0.0 }, cy, 22.0, color);
         }

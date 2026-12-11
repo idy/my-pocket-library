@@ -24,7 +24,7 @@
 //! items on the right, chosen with Up and Down, L and R a page at a time.
 
 use super::app::{open_entry, Ctx, Nav, Screen};
-use super::canvas::{self as cv, alpha, Canvas};
+use super::canvas::{self as cv, alpha, Canvas, RingSpec};
 use super::covers::{Look, BOOK_RADIUS, CARD_H, CARD_RADIUS, CARD_W};
 use super::gfx::Target;
 use super::input::Button;
@@ -55,7 +55,8 @@ const PLACES: [(f32, f32, f32, f32); 5] = [
 /// A row this long or longer goes round.
 const WRAP: usize = 4;
 const JUMP: i64 = 10;
-const FACE_CACHE_MAX: usize = 12;
+const FACE_CACHE_MAX: usize = 16;
+const FACE_POOL_MAX: usize = 8;
 /// The on-screen keyboard, with the three word keys last.
 const KEYS: [&[&str]; 4] = [
     &["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"],
@@ -89,12 +90,20 @@ enum Cell {
         episode: Episode,
     },
     /// Downloads every episode of the album at `album` not there yet: how
-    /// many those are, of how many, and their size.
+    /// many those are, of how many, and their size. While downloading all,
+    /// every pending episode is stacked onto this single card.
     Pack {
         album: String,
         missing: usize,
         total: usize,
         bytes: u64,
+    },
+    /// Individually queued/downloading episodes of `album`, stacked onto one
+    /// card instead of showing separate loading cards for each episode.
+    Downloading {
+        album: String,
+        count: usize,
+        total: usize,
     },
     /// The book last read, on the home row.
     Continue(Option<Entry>),
@@ -109,6 +118,7 @@ impl Cell {
             Cell::Item(e) => e.path.clone(),
             Cell::Remote { album, episode } => format!("{album}/{}", episode.dir),
             Cell::Pack { album, .. } => format!("{album}/\u{0}pack"),
+            Cell::Downloading { album, .. } => format!("{album}/\u{0}downloading"),
             Cell::Continue(_) => "\u{0}continue".into(),
             Cell::Settings => "\u{0}settings".into(),
         }
@@ -143,6 +153,8 @@ pub struct Browse {
     query: Option<String>,
     cells: Vec<Cell>,
     generation: Option<u64>,
+    dl_sig: u64,
+    seeded_gen: Option<u64>,
     /// The card in front, counted on past the end in a row that goes round.
     focus: i64,
     /// Where the row has turned to, in cards.
@@ -153,14 +165,18 @@ pub struct Browse {
     since: f32,
     age: f32,
     keys: Option<Keys>,
-    /// The cards drawn this frame, far ones first: each cell index, key, and distance.
+    /// The cards drawn this frame, far ones first: each cell index, cache key, and distance.
     shown: Vec<(usize, String, f32)>,
-    /// Cached off-screen card faces keyed by cell key, so idle/side cards
-    /// never repaint.
+    /// Cached off-screen card faces keyed by cache key, so idle/turning/downloading
+    /// cards perform zero FBO repaints.
     face_cache: HashMap<String, CachedFace>,
+    /// Recycled off-screen render targets so carousel scrolling avoids GPU alloc/free.
+    face_pool: Vec<Target>,
     cache_tick: u64,
     /// The list, when the items share the folder's cover.
     list: Option<List>,
+    list_episodes: usize,
+    list_missing: usize,
 }
 
 /// Where a card `d` places from the front is drawn: its offset from the
@@ -237,21 +253,6 @@ fn list_rows_for(h: f32) -> usize {
     (((h - LIST_TOP - 54.0) / LIST_ROW).floor() as usize).max(4)
 }
 
-fn hash_dl(state: Option<Option<f32>>, time: f64, hasher: &mut impl Hasher) {
-    match state {
-        None => 0u8.hash(hasher),
-        Some(Some(f)) => {
-            1u8.hash(hasher);
-            ((f * 100.0).round() as i32).hash(hasher);
-        }
-        Some(None) => {
-            // Animate waiting spinner at ~20 Hz to keep FBO repaints modest.
-            2u8.hash(hasher);
-            ((time * 20.0).floor() as i64).hash(hasher);
-        }
-    }
-}
-
 impl Browse {
     pub fn new(ctx: &Ctx, path: Vec<String>) -> Browse {
         let mut b = Self::blank(path, None, false);
@@ -277,6 +278,8 @@ impl Browse {
             query,
             cells: Vec::new(),
             generation: None,
+            dl_sig: 0,
+            seeded_gen: None,
             focus: 0,
             pos: Spring::new(0.0),
             swing: Spring::wobbly(0.0),
@@ -285,8 +288,11 @@ impl Browse {
             keys: None,
             shown: Vec::new(),
             face_cache: HashMap::new(),
+            face_pool: Vec::new(),
             cache_tick: 0,
             list: None,
+            list_episodes: 0,
+            list_missing: 0,
         }
     }
 
@@ -304,19 +310,59 @@ impl Browse {
         self.focus.rem_euclid(n.max(1) as i64) as usize
     }
 
-    /// Reads the folder, or searches, again after the library changed.
+    /// Signature of which episodes in this album are actively downloading, so
+    /// the shelf immediately collapses downloading episodes onto one card.
+    fn download_sig(&self, ctx: &Ctx) -> u64 {
+        if self.query.is_some() || self.home || self.path.is_empty() {
+            return 0;
+        }
+        let here = self.path.join("/");
+        let Some(album) = ctx.index.dirs.get(&here).filter(|d| !d.episodes.is_empty()) else {
+            return 0;
+        };
+        if ctx.dl.collection(&here).is_none() {
+            return 0;
+        }
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        let whole = ctx.dl.whole(&here).is_some();
+        whole.hash(&mut hasher);
+        if !whole {
+            for ep in &album.episodes {
+                if ctx.dl.wanted(&here, &ep.dir).is_some() {
+                    ep.dir.hash(&mut hasher);
+                }
+            }
+        }
+        hasher.finish()
+    }
+
+    /// Reads the folder, or searches, again after the library or active downloads changed.
     fn refresh(&mut self, ctx: &Ctx) {
-        if self.generation == Some(ctx.index_generation) {
+        let dl_sig = self.download_sig(ctx);
+        if self.generation == Some(ctx.index_generation) && self.dl_sig == dl_sig {
             return;
         }
         let first = self.generation.is_none();
         self.generation = Some(ctx.index_generation);
+        self.dl_sig = dl_sig;
+        self.seeded_gen = None;
         let was = (!first && !self.cells.is_empty()).then(|| (self.front(), self.cells[self.front()].key()));
-        self.cells = match &self.query {
-            Some(query) => matches(ctx, query).into_iter().map(Cell::Item).collect(),
+        let (cells, list_episodes, list_missing, album_flat) = match &self.query {
+            Some(query) => {
+                let cells: Vec<Cell> = matches(ctx, query).into_iter().map(Cell::Item).collect();
+                let n = cells.len();
+                (cells, n, 0, false)
+            }
             None => self.read_folder(ctx),
         };
-        let flat = self.query.is_none() && !self.home && !self.cells.is_empty() && self.cells.iter().all(shares_cover);
+        self.cells = cells;
+        self.list_episodes = list_episodes;
+        self.list_missing = list_missing;
+        let flat = self.query.is_none()
+            && !self.home
+            && !self.cells.is_empty()
+            && album_flat
+            && self.cells.iter().all(shares_cover);
         let rows = list_rows_for(Canvas::now().h());
         match (flat, &mut self.list) {
             (true, None) => self.list = Some(List::new(rows)),
@@ -333,14 +379,14 @@ impl Browse {
         }
         let n = self.cells.len() as i64;
         if n > 0 && !self.wraps() {
-            self.focus = self.focus.rem_euclid(n);
+            self.focus = if self.list.is_some() { self.focus.clamp(0, n - 1) } else { self.focus.rem_euclid(n) };
         }
         if first || !self.wraps() {
             self.pos.snap(self.focus as f32);
         }
         let n = self.cells.len();
         if let Some(list) = &mut self.list {
-            if first {
+            if first || list.scroll_pos() >= n as f32 {
                 list.jump(self.focus as usize, n);
             } else {
                 list.focus = self.focus as usize;
@@ -348,7 +394,7 @@ impl Browse {
         }
     }
 
-    fn read_folder(&self, ctx: &Ctx) -> Vec<Cell> {
+    fn read_folder(&self, ctx: &Ctx) -> (Vec<Cell>, usize, usize, bool) {
         let depth = self.path.len();
         let here = self.path.join("/");
         let mut folders: Vec<(String, usize, Vec<Entry>)> = Vec::new();
@@ -387,12 +433,14 @@ impl Browse {
         items.sort_by(|a, b| shelf::natural::compare(&a.path, &b.path));
         let lang = code();
         let remote = ctx.index.remote_episodes(&here);
-        let missing_in = |path: &str| {
-            remote
-                .iter()
-                .filter(|(album, _)| *album == path || album.strip_prefix(path).is_some_and(|r| r.starts_with('/')))
-                .count()
-        };
+        let mut missing_by_child: HashMap<&str, usize> = HashMap::new();
+        for &(album, _) in &remote {
+            let rest =
+                if here.is_empty() { Some(album) } else { album.strip_prefix(&here).and_then(|r| r.strip_prefix('/')) };
+            if let Some(child) = rest.and_then(|r| r.split('/').next()).filter(|s| !s.is_empty()) {
+                *missing_by_child.entry(child).or_insert(0) += 1;
+            }
+        }
         let mut cells: Vec<Cell> = Vec::new();
         if self.home {
             let last = ctx.progress.recent().into_iter().find_map(|r| ctx.index.by_id(&r.id).filter(|e| !e.missing));
@@ -406,37 +454,68 @@ impl Browse {
             let dir = ctx.index.dirs.get(&path);
             let about = dir.and_then(|d| d.description(lang)).map(str::to_string);
             let album = dir.is_some_and(|d| d.kind == "album");
-            let missing = missing_in(&path);
+            let missing = missing_by_child.get(name.as_str()).copied().unwrap_or(0);
             Cell::Folder { name, title, path, count, books, about, missing, album }
         }));
-        match ctx.index.dirs.get(&here).filter(|d| !d.episodes.is_empty()) {
+        let (list_episodes, list_missing, album_flat) = match ctx
+            .index
+            .dirs
+            .get(&here)
+            .filter(|d| !d.episodes.is_empty())
+        {
             Some(album) => {
-                // The catalogue's episodes, in its order, then anything else.
-                let missing: Vec<&Episode> = remote.iter().filter(|(a, _)| *a == here).map(|(_, e)| *e).collect();
-                if !missing.is_empty() {
-                    let bytes = missing.iter().map(|e| e.size()).sum();
-                    cells.push(Cell::Pack {
-                        album: here.clone(),
-                        missing: missing.len(),
-                        total: album.episodes.len(),
-                        bytes,
-                    });
-                }
+                // Keep list vs. carousel layout stable even while downloading
+                // episodes are collapsed onto a single card.
+                let album_flat = album.episodes.iter().all(episode_shares_cover);
+                let whole_active = ctx.dl.whole(&here).is_some();
+                let mut by_path: HashMap<String, Entry> = items.into_iter().map(|e| (e.path.clone(), e)).collect();
+                let mut active_count = 0usize;
+                let mut active_bytes = 0u64;
+                let mut idle_count = 0usize;
+                let mut idle_bytes = 0u64;
+                let mut body: Vec<Cell> = Vec::with_capacity(album.episodes.len());
                 for episode in &album.episodes {
                     let path = full(&episode.dir);
-                    match items.iter().position(|e| e.path == path) {
-                        Some(i) => cells.push(Cell::Item(items.remove(i))),
-                        None => cells.push(Cell::Remote { album: here.clone(), episode: episode.clone() }),
+                    if let Some(item) = by_path.remove(&path) {
+                        body.push(Cell::Item(item));
+                    } else if whole_active || ctx.dl.wanted(&here, &episode.dir).is_some() {
+                        active_count += 1;
+                        active_bytes = active_bytes.saturating_add(episode.size());
+                    } else {
+                        idle_count += 1;
+                        idle_bytes = idle_bytes.saturating_add(episode.size());
+                        body.push(Cell::Remote { album: here.clone(), episode: episode.clone() });
                     }
                 }
-                cells.extend(items.into_iter().map(Cell::Item));
+                let total = album.episodes.len();
+                let total_missing = active_count + idle_count;
+                if whole_active && active_count > 0 {
+                    cells.push(Cell::Pack { album: here.clone(), missing: active_count, total, bytes: active_bytes });
+                } else {
+                    if idle_count > 0 {
+                        cells.push(Cell::Pack { album: here.clone(), missing: idle_count, total, bytes: idle_bytes });
+                    }
+                    if active_count > 0 {
+                        cells.push(Cell::Downloading { album: here.clone(), count: active_count, total });
+                    }
+                }
+                cells.extend(body);
+                let mut rest: Vec<Entry> = by_path.into_values().collect();
+                rest.sort_by(|a, b| shelf::natural::compare(&a.path, &b.path));
+                let extra = rest.len();
+                cells.extend(rest.into_iter().map(Cell::Item));
+                (total + extra, total_missing, album_flat)
             }
-            None => cells.extend(items.into_iter().map(Cell::Item)),
-        }
+            None => {
+                let count = items.len();
+                cells.extend(items.into_iter().map(Cell::Item));
+                (count, 0, true)
+            }
+        };
         if self.home {
             cells.push(Cell::Settings);
         }
-        cells
+        (cells, list_episodes, list_missing, album_flat)
     }
 
     /// The titles of the folders this one is in, and its own.
@@ -469,8 +548,20 @@ impl Browse {
         self.since = 0.0;
     }
 
+    /// Cache key for a carousel card face. Undownloaded episodes of an album
+    /// with its own cover share one cached face instead of repainting per item.
+    fn cache_key(ctx: &Ctx, cell: &Cell) -> String {
+        if let Cell::Remote { album, episode } = cell {
+            if ctx.index.folder_cover(album).is_some() {
+                let active = ctx.dl.wanted(album, &episode.dir).is_some() as u8;
+                return format!("{album}/\u{0}remote:{active}");
+            }
+        }
+        cell.key()
+    }
+
     /// The cells near the front and how far from it each is, far ones first.
-    fn visible(&self, wide: bool) -> Vec<(usize, String, f32)> {
+    fn visible(&self, ctx: &Ctx, wide: bool) -> Vec<(usize, String, f32)> {
         let n = self.cells.len();
         let p = self.pos.value;
         let max_d = if wide { 3.9 } else { 2.95 };
@@ -484,12 +575,69 @@ impl Browse {
                         d -= nf;
                     }
                 }
-                (i, self.cells[i].key(), d)
+                (i, Self::cache_key(ctx, &self.cells[i]), d)
             })
             .filter(|(_, _, d)| d.abs() < max_d)
             .collect();
         out.sort_by(|a, b| b.2.abs().total_cmp(&a.2.abs()));
         out
+    }
+
+    /// Pre-queues all text for the current folder before `BeginDrawing()` so
+    /// list paging (`L`/`R`) and carousel scrolling never rebuild font atlases
+    /// mid-frame.
+    fn seed_text(&mut self, ctx: &Ctx) {
+        if let Some(k) = &self.keys {
+            ctx.text.queue(Face::Body, &k.query);
+            for hit in &k.hits {
+                ctx.text.queue(Face::Body, hit);
+            }
+        }
+        if self.seeded_gen == self.generation {
+            return;
+        }
+        self.seeded_gen = self.generation;
+        let crumbs = self.crumbs(ctx);
+        if let Some(first) = crumbs.first() {
+            ctx.text.queue(Face::Title, first);
+        }
+        for crumb in crumbs.iter().skip(1) {
+            ctx.text.queue(Face::Body, crumb);
+        }
+        if let Some(q) = &self.query {
+            ctx.text.queue(Face::Body, q);
+        }
+        if !self.path.is_empty() {
+            let here = self.path.join("/");
+            let title = ctx.index.dir_title(&here, code());
+            ctx.text.queue(Face::Bold, &title);
+        }
+        for cell in &self.cells {
+            match cell {
+                Cell::Folder { title, about, .. } => {
+                    ctx.text.queue(Face::Bold, title);
+                    if let Some(about) = about {
+                        ctx.text.queue(Face::Body, about);
+                    }
+                }
+                Cell::Item(e) => {
+                    ctx.text.queue(Face::Bold, &e.title);
+                    if let Some(l) = e.difficulty.as_deref().or(e.meta.level.as_deref()) {
+                        ctx.text.queue(Face::Body, l);
+                    }
+                    for tag in e.tags.iter().take(2) {
+                        ctx.text.queue(Face::Body, tag);
+                    }
+                }
+                Cell::Remote { episode, .. } => {
+                    ctx.text.queue(Face::Bold, &episode.title);
+                }
+                Cell::Continue(Some(e)) => {
+                    ctx.text.queue_body_and_bold(&e.title);
+                }
+                Cell::Pack { .. } | Cell::Downloading { .. } | Cell::Continue(None) | Cell::Settings => {}
+            }
+        }
     }
 
     fn type_keys(&mut self, ctx: &mut Ctx) -> Nav {
@@ -579,13 +727,12 @@ impl Browse {
         Nav::Stay
     }
 
-    /// Computes a stable visual signature for a card face so unchanged cards
-    /// reuse their cached off-screen Target with zero FBO repaints.
-    fn face_signature(ctx: &mut Ctx, cell: &Cell, w: u32, h: u32, ring_u8: u8) -> u64 {
+    /// Computes a stable visual signature for a card's static face so turning
+    /// the carousel and animating active downloads perform zero FBO repaints.
+    fn face_signature(ctx: &mut Ctx, cell: &Cell, w: u32, h: u32) -> u64 {
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         w.hash(&mut hasher);
         h.hash(&mut hasher);
-        ring_u8.hash(&mut hasher);
         let root = ctx.root();
         let look_id = |look: Look| match look {
             Look::Waiting => 0u32,
@@ -599,7 +746,7 @@ impl Browse {
             }
             Cell::Continue(Some(e)) => {
                 1u8.hash(&mut hasher);
-                return Self::face_signature(ctx, &Cell::Item(e.clone()), w, h, ring_u8);
+                return Self::face_signature(ctx, &Cell::Item(e.clone()), w, h);
             }
             Cell::Settings => {
                 2u8.hash(&mut hasher);
@@ -612,17 +759,30 @@ impl Browse {
                 let tint = widgets::tint(album);
                 let look = ctx.covers.folder(at, own.as_ref().map(|(_, f)| f), &[], tint, &root, &ctx.renderer);
                 look_id(look).hash(&mut hasher);
-                episode.title.hash(&mut hasher);
-                hash_dl(ctx.dl.wanted(album, &episode.dir), ctx.time, &mut hasher);
+                if matches!(look, Look::Plain) {
+                    episode.title.hash(&mut hasher);
+                }
+                ctx.dl.wanted(album, &episode.dir).is_some().hash(&mut hasher);
             }
-            Cell::Pack { album, .. } => {
+            Cell::Pack { album, missing, .. } => {
                 4u8.hash(&mut hasher);
                 let own = ctx.index.folder_cover(album).map(|(dir, f)| (dir.to_string(), f.clone()));
                 let at = own.as_ref().map_or(album.as_str(), |(dir, _)| dir.as_str());
                 let tint = widgets::tint(album);
                 let look = ctx.covers.folder(at, own.as_ref().map(|(_, f)| f), &[], tint, &root, &ctx.renderer);
                 look_id(look).hash(&mut hasher);
-                hash_dl(ctx.dl.whole(album), ctx.time, &mut hasher);
+                let active = ctx.dl.whole(album).is_some();
+                active.hash(&mut hasher);
+                stack_layers(if active { *missing } else { 0 }).hash(&mut hasher);
+            }
+            Cell::Downloading { album, count, .. } => {
+                7u8.hash(&mut hasher);
+                let own = ctx.index.folder_cover(album).map(|(dir, f)| (dir.to_string(), f.clone()));
+                let at = own.as_ref().map_or(album.as_str(), |(dir, _)| dir.as_str());
+                let tint = widgets::tint(album);
+                let look = ctx.covers.folder(at, own.as_ref().map(|(_, f)| f), &[], tint, &root, &ctx.renderer);
+                look_id(look).hash(&mut hasher);
+                stack_layers(*count).hash(&mut hasher);
             }
             Cell::Folder { title, path, books, missing, album, count, .. } => {
                 5u8.hash(&mut hasher);
@@ -632,24 +792,48 @@ impl Browse {
                 let at = own.as_ref().map_or(path.as_str(), |(dir, _)| dir.as_str());
                 let look = ctx.covers.folder(at, own.as_ref().map(|(_, f)| f), &books, tint, &root, &ctx.renderer);
                 look_id(look).hash(&mut hasher);
-                title.hash(&mut hasher);
-                (*album
-                    && (*missing > 0 || ctx.dl.collection(path).is_some())
-                    && (ctx.dl.collection(path).is_some() || *count == 0))
-                    .hash(&mut hasher);
-                if *album {
-                    hash_dl(ctx.dl.collection(path), ctx.time, &mut hasher);
+                if matches!(look, Look::Plain) {
+                    title.hash(&mut hasher);
                 }
+                // Static cloud badge only when idle and completely undownloaded.
+                (*album && *missing > 0 && *count == 0 && ctx.dl.collection(path).is_none()).hash(&mut hasher);
             }
             Cell::Item(e) => {
                 6u8.hash(&mut hasher);
                 let look = ctx.covers.card(e, &root, &ctx.renderer);
                 look_id(look).hash(&mut hasher);
-                e.title.hash(&mut hasher);
+                if matches!(look, Look::Plain) {
+                    e.title.hash(&mut hasher);
+                }
                 ctx.progress.get(&e.id).is_some_and(|r| r.finished).hash(&mut hasher);
             }
         }
         hasher.finish()
+    }
+
+    /// Active download badge state and card-local placement `(lx, ly, r, big)`
+    /// for a carousel cell; `None` when no download is active on that card.
+    fn active_download_overlay(ctx: &Ctx, cell: &Cell, outline: Outline) -> Option<(Option<f32>, f32, f32, f32, bool)> {
+        let (bx, by, bw, bh, _) = outline.unwrap_or((PAD, PAD, CARD_W, CARD_H, CARD_RADIUS));
+        match cell {
+            Cell::Remote { album, episode } => {
+                let state = ctx.dl.wanted(album, &episode.dir)?;
+                Some((state, bx + 26.0, by + 26.0, 19.0, false))
+            }
+            Cell::Pack { album, .. } => {
+                let state = ctx.dl.whole(album)?;
+                Some((state, bx + bw / 2.0, by + bh / 2.0, 40.0, true))
+            }
+            Cell::Downloading { album, .. } => {
+                let state = ctx.dl.collection(album)?;
+                Some((state, bx + bw / 2.0, by + bh / 2.0, 40.0, true))
+            }
+            Cell::Folder { path, album, .. } if *album => {
+                let state = ctx.dl.collection(path)?;
+                Some((state, bx + 26.0, by + 26.0, 19.0, false))
+            }
+            _ => None,
+        }
     }
 
     /// A picture standing on the bottom of the card's box at (x, y), in
@@ -662,7 +846,8 @@ impl Browse {
 
     /// One card's book in its own shape, standing in a box that is not
     /// drawn, with its kind or finished mark, at (x, y). Without a cover
-    /// it is a plain tile with an icon.
+    /// it is a plain tile with an icon. Active download progress rings are
+    /// drawn in the main pass so card FBOs never repaint while downloading.
     fn card(ctx: &mut Ctx, c: &Canvas, cell: &Cell, x: f32, y: f32) -> Outline {
         let root = ctx.root();
         let tile = |ctx: &mut Ctx, tint| {
@@ -682,20 +867,27 @@ impl Browse {
             Cell::Remote { album, episode } => {
                 let outline = Self::album_cover(ctx, c, album, &episode.title, x, y);
                 let (bx, by, bw, bh, r) = outline.unwrap_or((x, y, CARD_W, CARD_H, CARD_RADIUS));
-                let state = ctx.dl.wanted(album, &episode.dir);
-                if state.is_none() {
+                if ctx.dl.wanted(album, &episode.dir).is_none() {
                     c.fill(bx, by, bw, bh, r, alpha(cv::BLACK, 0.38));
+                    widgets::download_badge_shapes(c, bx + 26.0, by + 26.0, 19.0, None, false, 1.0);
                 }
-                widgets::download_badge(c, bx + 26.0, by + 26.0, 19.0, state, ctx.time, false);
                 outline
             }
-            Cell::Pack { album, .. } => {
+            Cell::Pack { album, missing, .. } => {
                 let title = ctx.index.dir_title(album, code());
-                let outline = Self::album_cover(ctx, c, album, &title, x, y);
-                let (bx, by, bw, bh, _) = outline.unwrap_or((x, y, CARD_W, CARD_H, CARD_RADIUS));
-                let state = ctx.dl.whole(album);
-                widgets::download_badge(c, bx + bw / 2.0, by + bh / 2.0, 40.0, state, ctx.time, true);
-                outline
+                let active = ctx.dl.whole(album).is_some();
+                if active {
+                    Self::stacked_cover(ctx, c, album, &title, x, y, stack_layers(*missing))
+                } else {
+                    let outline = Self::album_cover(ctx, c, album, &title, x, y);
+                    let (bx, by, bw, bh, _) = outline.unwrap_or((x, y, CARD_W, CARD_H, CARD_RADIUS));
+                    widgets::download_badge_shapes(c, bx + bw / 2.0, by + bh / 2.0, 40.0, None, true, 1.0);
+                    outline
+                }
+            }
+            Cell::Downloading { album, count, .. } => {
+                let title = ctx.index.dir_title(album, code());
+                Self::stacked_cover(ctx, c, album, &title, x, y, stack_layers(*count))
             }
             Cell::Folder { title, path, books, missing, album, count, .. } => {
                 let tint = widgets::tint(path);
@@ -716,13 +908,9 @@ impl Browse {
                         outline
                     }
                 };
-                if *album && (*missing > 0 || ctx.dl.collection(path).is_some()) {
+                if *album && *missing > 0 && *count == 0 && ctx.dl.collection(path).is_none() {
                     let (bx, by, _, _, _) = outline.unwrap_or((x, y, CARD_W, CARD_H, 0.0));
-                    let state = ctx.dl.collection(path);
-                    // Partly downloaded albums show no cloud, only what is coming.
-                    if state.is_some() || *count == 0 {
-                        widgets::download_badge(c, bx + 26.0, by + 26.0, 19.0, state, ctx.time, false);
-                    }
+                    widgets::download_badge_shapes(c, bx + 26.0, by + 26.0, 19.0, None, false, 1.0);
                 }
                 outline
             }
@@ -763,7 +951,6 @@ impl Browse {
         const LINE: f32 = 33.0;
         let room = CARD_W - 36.0;
         let (date, rest) = split_date(title);
-        ctx.text.need(title);
         let mut lines = ctx.text.wrap(Face::Bold, rest, SIZE, room);
         if lines.len() > 5 {
             let tail = lines[4..].join(" ");
@@ -809,13 +996,24 @@ impl Browse {
                 };
                 (split_date(&episode.title).1.to_string(), about, None)
             }
-            Cell::Pack { album, missing, total, bytes } => {
-                let about = match ctx.dl.whole(album) {
-                    Some(state) => coming(state),
-                    None if missing == total => format!("{total} {} · {}", t("parts"), size(*bytes)),
-                    None => format!("{missing} / {total} {} · {}", t("parts"), size(*bytes)),
-                };
-                (t("download_all").to_string(), about, None)
+            Cell::Pack { album, missing, total, bytes } => match ctx.dl.whole(album) {
+                Some(state) => {
+                    let (name, about) = download_stack_text(state, *missing, *total);
+                    (name, about, None)
+                }
+                None => {
+                    let about = if missing == total {
+                        format!("{total} {} · {}", t("parts"), size(*bytes))
+                    } else {
+                        format!("{missing} / {total} {} · {}", t("parts"), size(*bytes))
+                    };
+                    (t("download_all").to_string(), about, None)
+                }
+            },
+            Cell::Downloading { album, count, total } => {
+                let state = ctx.dl.collection(album).flatten();
+                let (name, about) = download_stack_text(state, *count, *total);
+                (name, about, None)
             }
             Cell::Continue(None) => (t("recent_sub").to_string(), t("start_reading").to_string(), None),
             Cell::Continue(Some(e)) => {
@@ -834,8 +1032,6 @@ impl Browse {
                 (rest.to_string(), parts.join(" · "), done)
             }
         };
-        ctx.text.need(&name);
-        ctx.text.need(&about);
         let max_w = (c.w() - 60.0).min(760.0);
         let cx = c.w() / 2.0;
         let name_y = card_bottom + 25.0;
@@ -872,7 +1068,6 @@ impl Browse {
         let mut chips: Vec<(f32, f32, String)> = Vec::new();
         let mut cx = kx;
         for hit in &k.hits {
-            ctx.text.need(hit);
             let label = ctx.text.fit(Face::Body, hit, 18.0, 240.0);
             let w = ctx.text.measure(Face::Body, &label, 18.0) + 26.0;
             if cx + w > kx + kw {
@@ -1014,8 +1209,17 @@ impl Screen for Browse {
                 Self::fetch(ctx, |root| Task::Episode { root, path, dir })
             }
             Cell::Pack { album, .. } if !listen => {
-                let path = album.clone();
-                Self::fetch(ctx, |root| Task::Collection { root, path })
+                if ctx.dl.whole(album).is_some() {
+                    ctx.toast(t("download_started"));
+                    Nav::Stay
+                } else {
+                    let path = album.clone();
+                    Self::fetch(ctx, |root| Task::Collection { root, path })
+                }
+            }
+            Cell::Downloading { .. } if !listen => {
+                ctx.toast(t("download_started"));
+                Nav::Stay
             }
             _ => Nav::Stay,
         }
@@ -1071,9 +1275,11 @@ impl Screen for Browse {
             let card_x = c.w() / 2.0;
             let card_top = ((c.h() - 155.0 - CARD_H) * 0.5).max(58.0);
             let card_y = card_top + CARD_H / 2.0;
-            for (_, key, d) in &self.shown {
+            let mut focus_outline: Option<(f32, f32, f32, f32, f32, f32)> = None;
+            let mut dl_overlays: Vec<(f32, f32, f32, Option<f32>, bool, f32)> = Vec::new();
+            for &(cell_idx, ref key, d) in &self.shown {
                 let Some(cached) = self.face_cache.get(key) else { continue };
-                let (dx, scale, turn, a) = place(*d, wide);
+                let (dx, scale, turn, a) = place(d, wide);
                 if a <= 0.01 {
                     continue;
                 }
@@ -1085,9 +1291,40 @@ impl Screen for Browse {
                 if let (true, Some((bx, by, bw, bh, r))) = (near > 0.0, cached.outline) {
                     let (ox, oy) = ((bx - PAD - CARD_W / 2.0) * s, (by - PAD - CARD_H / 2.0) * s);
                     widgets::shadow(ctx, c, cx + ox, cy + oy, bw * s, bh * s, r * s, 12.0, 0.8 * near * fade);
+                    let ring = (1.0 - d.abs() * 2.5).clamp(0.0, 1.0);
+                    if ring > 0.01 {
+                        focus_outline = Some((cx + ox, cy + oy, bw * s, bh * s, r * s, ring * fade));
+                    }
                 }
                 let (w, h) = ((CARD_W + 2.0 * PAD) * s, (CARD_H + 2.0 * PAD) * s);
                 c.turned(&cached.target.rt.texture, cx, cy, w, h, turn, alpha(cv::WHITE, a * fade), true);
+                if let Some((state, lx, ly, br, big)) =
+                    Self::active_download_overlay(ctx, &self.cells[cell_idx], cached.outline)
+                {
+                    let (sin_t, cos_t) = turn.to_radians().sin_cos();
+                    let x_rel = (lx - PAD - CARD_W / 2.0) * s;
+                    let y_rel = (ly - PAD - CARD_H / 2.0) * s;
+                    let persp = 760.0 / (760.0 + x_rel * sin_t);
+                    dl_overlays.push((
+                        cx + x_rel * cos_t * persp,
+                        cy + y_rel * persp,
+                        br * s * persp,
+                        state,
+                        big,
+                        a * fade,
+                    ));
+                }
+            }
+            if !dl_overlays.is_empty() {
+                let mut rings = Vec::with_capacity(dl_overlays.len() * 2);
+                for &(bx, by, br, state, big, ba) in &dl_overlays {
+                    widgets::download_badge_shapes(c, bx, by, br, Some(state), big, ba);
+                    widgets::download_badge_rings(&mut rings, bx, by, br, Some(state), ctx.time, ba);
+                }
+                c.draw_rings(&rings);
+            }
+            if let Some((fx, fy, fw, fh, fr, fa)) = focus_outline {
+                widgets::focus_ring(ctx, c, fx, fy, fw, fh, fr, fa);
             }
             let cells = std::mem::take(&mut self.cells);
             let front = &cells[self.front_of(cells.len())];
@@ -1097,17 +1334,21 @@ impl Screen for Browse {
 
         let front = &self.cells[self.front_of(n)];
         let open = match front {
-            Cell::Folder { .. } | Cell::Settings => t("open"),
-            Cell::Remote { .. } => t("download"),
-            Cell::Pack { .. } => t("download_all"),
-            Cell::Continue(Some(_)) => t("continue"),
-            Cell::Continue(None) => t("recent"),
-            Cell::Item(e) if e.transcript => t("read_along"),
-            Cell::Item(e) if e.kind == Kind::Video => t("watch"),
-            Cell::Item(e) if e.kind == Kind::Album => t("listen"),
-            Cell::Item(_) => t("read"),
+            Cell::Folder { .. } | Cell::Settings => Some(t("open")),
+            Cell::Remote { .. } => Some(t("download")),
+            Cell::Pack { album, .. } if ctx.dl.whole(album).is_none() => Some(t("download_all")),
+            Cell::Pack { .. } | Cell::Downloading { .. } => None,
+            Cell::Continue(Some(_)) => Some(t("continue")),
+            Cell::Continue(None) => Some(t("recent")),
+            Cell::Item(e) if e.transcript => Some(t("read_along")),
+            Cell::Item(e) if e.kind == Kind::Video => Some(t("watch")),
+            Cell::Item(e) if e.kind == Kind::Album => Some(t("listen")),
+            Cell::Item(_) => Some(t("read")),
         };
-        let mut hints = vec![("A", open)];
+        let mut hints = Vec::new();
+        if let Some(open) = open {
+            hints.push(("A", open));
+        }
         match front {
             Cell::Item(e) if e.kind != Kind::Video && (e.kind != Kind::Album || e.transcript) => {
                 hints.push(("Y", t("listen")))
@@ -1137,30 +1378,31 @@ impl Screen for Browse {
         self.refresh(ctx);
     }
 
-    /// Prepares cached off-screen card faces for the visible carousel cards,
-    /// repainting a target ONLY when its content/download/ring signature changed.
+    /// Pre-queues all folder text and prepares cached off-screen card faces for
+    /// the visible carousel cards, repainting a target ONLY when its static
+    /// content signature changed (zero repaints during turns or downloads).
     fn prepare(&mut self, ctx: &mut Ctx, c: &Canvas) {
+        self.seed_text(ctx);
         if self.list.is_some() || self.keys.is_some() {
             self.shown.clear();
             return;
         }
         let wide = c.w() > 720.0;
-        self.shown = self.visible(wide);
+        self.shown = self.visible(ctx, wide);
         let scale = c.px_scale();
         let (w, h) = (
             ((CARD_W + 2.0 * PAD) * scale).round().max(1.0) as u32,
             ((CARD_H + 2.0 * PAD) * scale).round().max(1.0) as u32,
         );
+        // Drop pooled targets of an outdated DPI/window size.
+        self.face_pool.retain(|t| t.width() == w as i32 && t.height() == h as i32);
         let tc = Canvas::for_target(CARD_W + 2.0 * PAD, CARD_H + 2.0 * PAD, scale);
         self.cache_tick += 1;
         let tick = self.cache_tick;
         let cells = std::mem::take(&mut self.cells);
-        for &(i, ref key, d) in &self.shown {
-            let ring = (1.0 - d.abs() * 2.5).clamp(0.0, 1.0);
-            // Quantize ring to 32 steps so micro spring tails don't trigger repaints.
-            let ring_q = (ring * 32.0).round() as u8;
+        for &(i, ref key, _) in &self.shown {
             let cell = &cells[i];
-            let sig = Self::face_signature(ctx, cell, w, h, ring_q);
+            let sig = Self::face_signature(ctx, cell, w, h);
             let needs_paint = match self.face_cache.get_mut(key) {
                 Some(entry)
                     if entry.sig == sig && entry.target.width() == w as i32 && entry.target.height() == h as i32 =>
@@ -1173,15 +1415,11 @@ impl Screen for Browse {
             if needs_paint {
                 let mut target = match self.face_cache.remove(key) {
                     Some(old) if old.target.width() == w as i32 && old.target.height() == h as i32 => old.target,
-                    _ => Target::new(w, h),
+                    _ => self.face_pool.pop().unwrap_or_else(|| Target::new(w, h)),
                 };
                 let mut outline = None;
-                let ring_v = ring_q as f32 / 32.0;
                 target.paint(cv::CLEAR, || {
                     outline = Self::card(ctx, &tc, cell, PAD, PAD);
-                    if let (true, Some((bx, by, bw, bh, r))) = (ring_v > 0.0, outline) {
-                        widgets::focus_ring(ctx, &tc, bx, by, bw, bh, r, ring_v);
-                    }
                 });
                 self.face_cache.insert(key.clone(), CachedFace { target, sig, outline, used: tick });
             }
@@ -1193,7 +1431,14 @@ impl Screen for Browse {
             order.sort_by_key(|&(_, u)| u);
             let drop_count = self.face_cache.len().saturating_sub(FACE_CACHE_MAX);
             for (k, _) in order.into_iter().take(drop_count) {
-                self.face_cache.remove(&k);
+                if let Some(evicted) = self.face_cache.remove(&k) {
+                    if self.face_pool.len() < FACE_POOL_MAX
+                        && evicted.target.width() == w as i32
+                        && evicted.target.height() == h as i32
+                    {
+                        self.face_pool.push(evicted.target);
+                    }
+                }
             }
         }
     }
@@ -1222,6 +1467,52 @@ impl Browse {
         }
     }
 
+    /// A stacked downloading card: 1–2 peeking card backs behind the album's
+    /// cover (capped slightly shorter so every stacked edge stays inside the
+    /// FBO) plus a subtle dim scrim so the live progress ring pops cleanly.
+    fn stacked_cover(ctx: &mut Ctx, c: &Canvas, album: &str, _title: &str, x: f32, y: f32, layers: u8) -> Outline {
+        const STACK_HEADROOM: f32 = 24.0;
+        let root = ctx.root();
+        let tint = widgets::tint(album);
+        let own = ctx.index.folder_cover(album).map(|(dir, f)| (dir.to_string(), f.clone()));
+        let at = own.as_ref().map_or(album, |(dir, _)| dir.as_str());
+        let draw_layers = |bx: f32, by: f32, bw: f32, r: f32| {
+            let back1 = cv::mix(tint, cv::SURFACE_HI, 0.62);
+            let back2 = cv::mix(tint, cv::SURFACE, 0.72);
+            if layers >= 2 && bw > 48.0 {
+                c.fill(bx + 22.0, by - 22.0, bw - 44.0, 32.0, r, alpha(back2, 0.72));
+            }
+            if layers >= 1 && bw > 28.0 {
+                c.fill(bx + 11.0, by - 12.0, bw - 22.0, 32.0, r, alpha(back1, 0.92));
+            }
+        };
+        let outline = match ctx.covers.folder(at, own.as_ref().map(|(_, f)| f), &[], tint, &root, &ctx.renderer) {
+            Look::Picture(tex) => {
+                let (tw, th) = ctx.covers.size(&tex);
+                let max_h = if layers > 0 { CARD_H - STACK_HEADROOM } else { CARD_H };
+                let k = (max_h / th.max(1.0)).min(1.0);
+                let (w, h) = (tw * k, th * k);
+                let (bx, by) = (x + (CARD_W - w) / 2.0, y + CARD_H - h);
+                draw_layers(bx, by, w, BOOK_RADIUS);
+                c.texture(&tex, bx, by, w, h, cv::WHITE);
+                Some((bx, by, w, h, BOOK_RADIUS))
+            }
+            Look::Waiting => None,
+            Look::Plain => {
+                let top_pad = if layers > 0 { STACK_HEADROOM } else { 0.0 };
+                let (bx, by, bw, bh) = (x, y + top_pad, CARD_W, CARD_H - top_pad);
+                draw_layers(bx, by, bw, CARD_RADIUS);
+                let tex = ctx.covers.plain(tint);
+                c.texture(&tex, bx, by, bw, bh, cv::WHITE);
+                Some((bx, by, bw, bh, CARD_RADIUS))
+            }
+        };
+        if let Some((bx, by, bw, bh, r)) = outline {
+            c.fill(bx, by, bw, bh, r, alpha(cv::BLACK, 0.28));
+        }
+        outline
+    }
+
     /// Queues a download in the library folder, which goes on in the
     /// background while the shelf is browsed.
     fn fetch(ctx: &mut Ctx, task: impl FnOnce(std::path::PathBuf) -> Task) -> Nav {
@@ -1233,7 +1524,7 @@ impl Browse {
     }
 
     /// The folder's cover on the left, with its title and how much is in
-    /// it, and its items as a list on the right (batched shapes + text).
+    /// it, and its items as a list on the right (batched shapes, SDF rings, and text).
     fn draw_list(&self, ctx: &mut Ctx, c: &Canvas, fade: f32) {
         let Some(list) = &self.list else { return };
         let here = self.path.join("/");
@@ -1241,14 +1532,11 @@ impl Browse {
         let (frame_x, frame_w) = c.column(960.0, 22.0);
         let (cx, cy) = (frame_x, 68.0);
         Self::album_cover(ctx, c, &here, &title, cx, cy);
-        let episodes = self.cells.iter().filter(|c| !matches!(c, Cell::Pack { .. })).count();
-        let missing = self.cells.iter().filter(|c| matches!(c, Cell::Remote { .. })).count();
-        let about = match missing {
+        let episodes = self.list_episodes;
+        let about = match self.list_missing {
             0 => format!("{episodes} {}", t("parts")),
             m => format!("{}/{episodes} {}", episodes - m, t("parts_downloaded")),
         };
-        ctx.text.need(&title);
-        ctx.text.need(&about);
         let mid = cx + CARD_W / 2.0;
         let mut lines = ctx.text.wrap(Face::Bold, &title, 21.0, CARD_W + 16.0);
         if lines.len() > 2 {
@@ -1277,8 +1565,9 @@ impl Browse {
         let start = vis.start;
         let hy = list.bar_y(LIST_TOP, LIST_ROW);
 
-        // Pass 1: all row card fills + badges/icons in one ShapeAtlas batch.
+        // Pass 1: ALL row card fills + badge shapes + static icons in one ShapeAtlas batch.
         c.fill(x, hy, w, h, 16.0, alpha(cv::SURFACE_HI, 0.92 * fade));
+        let mut rings: Vec<RingSpec> = Vec::new();
         let mut row_texts: Vec<(f32, f32, f32, String, String, raylib_sys::Color, f32)> = Vec::new();
         for k in vis {
             let shown = ease_out_cubic((self.age - 0.04 * (k - start) as f32) / 0.35) * fade;
@@ -1290,10 +1579,19 @@ impl Browse {
             let (bx, by) = (x + w - 30.0 + dx, y + h / 2.0);
             match &self.cells[k] {
                 Cell::Remote { album, episode } => {
-                    widgets::download_badge(c, bx, by, 17.0, ctx.dl.wanted(album, &episode.dir), ctx.time, false)
+                    let state = ctx.dl.wanted(album, &episode.dir);
+                    widgets::download_badge_shapes(c, bx, by, 17.0, state, false, 1.0);
+                    widgets::download_badge_rings(&mut rings, bx, by, 17.0, state, ctx.time, 1.0);
                 }
                 Cell::Pack { album, .. } => {
-                    widgets::download_badge(c, bx, by, 18.0, ctx.dl.whole(album), ctx.time, true)
+                    let state = ctx.dl.whole(album);
+                    widgets::download_badge_shapes(c, bx, by, 18.0, state, true, 1.0);
+                    widgets::download_badge_rings(&mut rings, bx, by, 18.0, state, ctx.time, 1.0);
+                }
+                Cell::Downloading { album, .. } => {
+                    let state = ctx.dl.collection(album);
+                    widgets::download_badge_shapes(c, bx, by, 18.0, state, true, 1.0);
+                    widgets::download_badge_rings(&mut rings, bx, by, 18.0, state, ctx.time, 1.0);
                 }
                 Cell::Item(e) if ctx.progress.get(&e.id).is_some_and(|r| r.finished) => {
                     widgets::check_badge(c, bx, by, 15.0)
@@ -1302,8 +1600,6 @@ impl Browse {
                 _ => {}
             }
             let (name, about, color, dim) = Self::row(ctx, &self.cells[k]);
-            ctx.text.need(&name);
-            ctx.text.need(&about);
             let room = w - 18.0 - 56.0;
             let a = shown * if dim { 0.62 } else { 1.0 };
             let name = ctx.text.fit(Face::Bold, &name, 22.0, room);
@@ -1311,12 +1607,16 @@ impl Browse {
             row_texts.push((x + 18.0 + dx, y, a, name, about, color, shown));
         }
 
-        // Pass 2: SDF focus ring.
+        // Pass 2: SDF focus ring + all active download badge rings in one shader pass each.
         widgets::focus_ring(ctx, c, x, hy, w, h, 16.0, fade);
+        c.draw_rings(&rings);
 
-        // Pass 3: all row text in one font batch.
-        for (tx, y, a, name, about, color, shown) in &row_texts {
+        // Pass 3a: all row titles (Face::Bold) in one font batch.
+        for (tx, y, a, name, _, _, _) in &row_texts {
             c.text_mid(&ctx.text, Face::Bold, name, *tx, y + 19.0, 22.0, alpha(cv::TEXT, *a));
+        }
+        // Pass 3b: all row subtitles (Face::Body) in one font batch.
+        for (tx, y, _, _, about, color, shown) in &row_texts {
             c.text_mid(&ctx.text, Face::Body, about, *tx, y + 41.0, 17.0, alpha(*color, *shown));
         }
         c.unclip();
@@ -1344,29 +1644,67 @@ impl Browse {
                     None => (name, format!("{} · {}", t("not_downloaded"), size(episode.size())), cv::FAINT, true),
                 }
             }
-            Cell::Pack { album, missing, total, bytes } => {
-                let about = match ctx.dl.whole(album) {
-                    Some(state) => coming(state),
-                    None if missing == total => format!("{total} {} · {}", t("parts"), size(*bytes)),
-                    None => format!("{missing} / {total} {} · {}", t("parts"), size(*bytes)),
-                };
-                (t("download_all").to_string(), about, cv::ACCENT_HI, false)
+            Cell::Pack { album, missing, total, bytes } => match ctx.dl.whole(album) {
+                Some(state) => {
+                    let (name, about) = download_stack_text(state, *missing, *total);
+                    (name, about, cv::ACCENT_HI, false)
+                }
+                None => {
+                    let about = if missing == total {
+                        format!("{total} {} · {}", t("parts"), size(*bytes))
+                    } else {
+                        format!("{missing} / {total} {} · {}", t("parts"), size(*bytes))
+                    };
+                    (t("download_all").to_string(), about, cv::ACCENT_HI, false)
+                }
+            },
+            Cell::Downloading { album, count, total } => {
+                let state = ctx.dl.collection(album).flatten();
+                let (name, about) = download_stack_text(state, *count, *total);
+                (name, about, cv::ACCENT_HI, false)
             }
             _ => (String::new(), String::new(), cv::SUB, false),
         }
     }
 }
 
+fn episode_shares_cover(episode: &Episode) -> bool {
+    !episode.files.iter().any(|f| f.name.rsplit_once('.').is_some_and(|(s, _)| s.eq_ignore_ascii_case("cover")))
+}
+
 /// Whether a cell has no cover of its own, and so shows its folder's.
 fn shares_cover(cell: &Cell) -> bool {
     match cell {
         Cell::Item(e) => e.cover.is_none() && (e.transcript || (e.pdf.is_none() && e.pages.is_empty())),
-        Cell::Remote { episode, .. } => {
-            !episode.files.iter().any(|f| f.name.rsplit_once('.').is_some_and(|(s, _)| s.eq_ignore_ascii_case("cover")))
-        }
-        Cell::Pack { .. } => true,
+        Cell::Remote { episode, .. } => episode_shares_cover(episode),
+        Cell::Pack { .. } | Cell::Downloading { .. } => true,
         _ => false,
     }
+}
+
+/// How many card backs peek behind a stacked downloading card (`0..=2`).
+fn stack_layers(count: usize) -> u8 {
+    match count {
+        0 | 1 => 0,
+        2 => 1,
+        _ => 2,
+    }
+}
+
+/// Title and subtitle for a collapsed downloading stack card/row.
+fn download_stack_text(state: Option<f32>, count: usize, total: usize) -> (String, String) {
+    let title = match state {
+        Some(_) => t("downloading").to_string(),
+        None => t("waiting").to_string(),
+    };
+    let done = total.saturating_sub(count);
+    let about = match (state, done > 0) {
+        (Some(f), true) => format!("{}% · {done}/{total} {}", (f * 100.0).floor() as u32, t("parts_downloaded")),
+        (Some(f), false) => format!("{}% · {count} {}", (f * 100.0).floor() as u32, t("parts")),
+        (None, true) => format!("{done}/{total} {}", t("parts_downloaded")),
+        (None, false) => format!("{count} {}", t("parts")),
+    };
+    (title, about)
 }
 
 /// How far a download is, in words: waiting, or a percentage.

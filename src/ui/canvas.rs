@@ -336,6 +336,20 @@ fn segments(radius_px: f32) -> i32 {
     ((radius_px * 0.25).ceil() as i32).clamp(4, 6)
 }
 
+/// An arc/ring specification for [`Canvas::draw_rings`], allowing many rings
+/// (such as download badges in a list) to share a single SDF shader pass.
+#[derive(Clone, Copy)]
+pub struct RingSpec {
+    pub cx: f32,
+    pub cy: f32,
+    pub inner: f32,
+    pub outer: f32,
+    pub start: f32,
+    pub end: f32,
+    pub color: Color,
+    pub round_caps: bool,
+}
+
 /// Responsive logical canvas filling the entire screen or window.
 ///
 /// On 4:3 panels (640×480 R36S, 1024×768 R36MAX2), `w = 640`, `h = 480`.
@@ -747,6 +761,147 @@ impl Canvas {
     /// Like [`Canvas::ring`], with smooth antialiased rounded end caps.
     pub fn ring_capped(&self, cx: f32, cy: f32, inner: f32, outer: f32, start: f32, end: f32, color: Color) {
         self.ring_inner(cx, cy, inner, outer, start, end, color, true);
+    }
+
+    /// Draws many rings/arcs in a single `BeginShaderMode(arc)` pass, grouping
+    /// identical `(uArc, uDir)` uniform configurations into one `RL_QUADS` draw
+    /// call so downloading lists stay well inside the KMS render batch budget.
+    pub fn draw_rings(&self, rings: &[RingSpec]) {
+        if rings.is_empty() {
+            return;
+        }
+        struct Prepared {
+            key: ([u32; 4], [u32; 4]),
+            u_arc: [f32; 4],
+            u_dir: [f32; 4],
+            cx: f32,
+            cy: f32,
+            extent: f32,
+            u_ext: f32,
+            color: Color,
+        }
+        let px_scale = self.dpi;
+        let mut items: Vec<Prepared> = Vec::with_capacity(rings.len());
+        for ring in rings {
+            let sweep = (ring.end - ring.start).abs();
+            if ring.color.a == 0 || sweep < 1e-4 || ring.outer <= ring.inner {
+                continue;
+            }
+            let center = self.v(ring.cx, ring.cy);
+            let ri = ring.inner.max(0.0) * self.scale;
+            let ro = ring.outer.max(0.0) * self.scale;
+            let mid_r = 0.5 * (ri + ro);
+            let half_w = 0.5 * (ro - ri);
+            let full = sweep >= 359.9;
+            let a0 = ring.start.min(ring.end).to_radians();
+            let a1 = ring.start.max(ring.end).to_radians();
+            let mid_ang = if full { 0.0 } else { 0.5 * (a0 + a1) };
+            let half_sw = if full { std::f32::consts::PI } else { (0.5 * (a1 - a0)).min(std::f32::consts::PI) };
+            // Quantize angles/radii slightly so identical rows share one uniform group.
+            let q = |v: f32| (v * 1000.0).round() * 0.001;
+            let u_arc = [
+                q(mid_r * px_scale),
+                q(half_w * px_scale),
+                if full { 1.0 } else { 0.0 },
+                if ring.round_caps && !full { 1.0 } else { 0.0 },
+            ];
+            let u_dir = if full {
+                [1.0, 0.0, -1.0, 0.0]
+            } else {
+                [q(mid_ang.cos()), q(mid_ang.sin()), q(half_sw.cos()), q(half_sw.sin())]
+            };
+            let extent = ro + 2.0 / px_scale;
+            let u_ext = extent / mid_r.max(1e-4);
+            items.push(Prepared {
+                key: (u_arc.map(f32::to_bits), u_dir.map(f32::to_bits)),
+                u_arc,
+                u_dir,
+                cx: center.x,
+                cy: center.y,
+                extent,
+                u_ext,
+                color: ring.color,
+            });
+        }
+        if items.is_empty() {
+            return;
+        }
+        // Group identical uniform configurations together while preserving full-ring
+        // track order before progress arcs (full=1.0 sorts after or we sort by key).
+        // Sort full rings first so tracks always draw beneath active progress arcs.
+        items.sort_by_key(|it| (it.u_arc[2] < 0.5, it.key));
+
+        let used_shader = with_gfx(|g| {
+            let Some(sh) = &g.arc else { return false };
+            profile::note_flush();
+            unsafe {
+                ffi::BeginShaderMode(sh.shader);
+                let mut active_key: Option<([u32; 4], [u32; 4])> = None;
+                let mut open = false;
+                for it in &items {
+                    if active_key != Some(it.key) {
+                        if open {
+                            ffi::rlEnd();
+                            ffi::rlSetTexture(0);
+                            profile::note_flush();
+                            ffi::rlDrawRenderBatchActive();
+                        }
+                        ffi::SetShaderValue(
+                            sh.shader,
+                            sh.loc_arc,
+                            it.u_arc.as_ptr().cast(),
+                            ffi::ShaderUniformDataType::SHADER_UNIFORM_VEC4 as i32,
+                        );
+                        ffi::SetShaderValue(
+                            sh.shader,
+                            sh.loc_dir,
+                            it.u_dir.as_ptr().cast(),
+                            ffi::ShaderUniformDataType::SHADER_UNIFORM_VEC4 as i32,
+                        );
+                        ffi::rlSetTexture(ffi::rlGetTextureIdDefault());
+                        ffi::rlBegin(ffi::RL_QUADS as i32);
+                        ffi::rlNormal3f(0.0, 0.0, 1.0);
+                        active_key = Some(it.key);
+                        open = true;
+                    }
+                    ffi::rlCheckRenderBatchLimit(4);
+                    ffi::rlColor4ub(it.color.r, it.color.g, it.color.b, it.color.a);
+                    emit_quad(
+                        it.cx - it.extent,
+                        it.cy - it.extent,
+                        it.cx + it.extent,
+                        it.cy + it.extent,
+                        -it.u_ext,
+                        -it.u_ext,
+                        it.u_ext,
+                        it.u_ext,
+                    );
+                }
+                if open {
+                    ffi::rlEnd();
+                    ffi::rlSetTexture(0);
+                }
+                profile::note_flush();
+                ffi::EndShaderMode();
+            }
+            true
+        })
+        .unwrap_or(false);
+        if used_shader {
+            return;
+        }
+        for ring in rings {
+            self.ring_inner(
+                ring.cx,
+                ring.cy,
+                ring.inner,
+                ring.outer,
+                ring.start,
+                ring.end,
+                ring.color,
+                ring.round_caps,
+            );
+        }
     }
 
     fn ring_inner(
