@@ -63,7 +63,8 @@ pub struct Ctx {
     pub input: Controls,
     pub dt: f32,
     pub time: f64,
-    pub save: PathBuf,
+    save: PathBuf,
+    library: shelf::Library,
     pub settings: Settings,
     pub index: Index,
     pub progress: Progress,
@@ -100,17 +101,18 @@ impl Ctx {
             eprintln!("shelf: cannot open progress in {}: {e}", save.display());
             std::process::exit(1);
         });
-        if let Err(e) = my_pocket_core::ensure_library_root(&save, None) {
-            eprintln!("shelf: cannot create library folder in {}: {e}", save.display());
-        }
-        let font_cache = save.join("cache").join("fonts");
+        let library = shelf::Library::open(&save, settings.catalog.as_deref()).unwrap_or_else(|e| {
+            eprintln!("shelf: cannot open library: {e}");
+            std::process::exit(1);
+        });
+        let font_cache = library.base.join("cache").join("fonts");
         let mut ctx = Ctx {
             text: Text::new(px_scale, &all_texts(), Some(&font_cache)),
             input: Controls::new(),
             dt: 0.0,
             time: 0.0,
-            index: Index::load(&save),
-            covers: Covers::new(&save, px_scale),
+            index: Index::load_for(&library),
+            covers: Covers::new(&library.base, px_scale),
             progress,
             settings,
             save,
@@ -127,7 +129,8 @@ impl Ctx {
             settled_dirty: false,
             last_settled_scan: -SETTLED_SCAN_INTERVAL,
             index_generation: 0,
-            downloads: online::start_downloads(),
+            downloads: online::start_downloads(&library.root),
+            library,
             dl: Status::default(),
             toast: None,
             volume_until: 0.0,
@@ -137,6 +140,7 @@ impl Ctx {
         }
         ctx.seed_index_titles();
         ctx.text.flush();
+        // The system worker may have installed episodes since the last saved index.
         ctx.start_scan(Scan::Quick);
         let offline_run =
             std::env::var_os("SHELF_CAPTURE").is_some() || std::env::var_os("SHELF_PROFILE_FRAMES").is_some();
@@ -146,9 +150,8 @@ impl Ctx {
         ctx
     }
 
-    /// The library folder, always under `$GIZLET_SAVE_DIR/library`.
     pub fn root(&self) -> PathBuf {
-        shelf::library_root(&self.save)
+        self.library.root.clone()
     }
 
     /// Pre-seeds font atlases with folder and item titles from the library
@@ -200,14 +203,14 @@ impl Ctx {
             return;
         }
         let root = self.root();
-        let save = self.save.clone();
+        let base = self.library.base.clone();
         let (tx, rx) = mpsc::channel();
         let index = self.index.clone();
         std::thread::spawn(move || {
             let result = index.scan_with_dirs(&root, mode, shelf::now(), refresh_dirs);
             if persist {
                 if let Ok(ref scanned) = result {
-                    if let Err(e) = scanned.store(&save) {
+                    if let Err(e) = scanned.store(&base) {
                         eprintln!("shelf: cannot write the library index: {e}");
                     }
                 }
@@ -229,7 +232,7 @@ impl Ctx {
             let found = index.present().count();
             if mode == Some(Scan::Full) {
                 self.covers.clear();
-                let _ = std::fs::remove_dir_all(self.save.join("cache").join("covers"));
+                let _ = std::fs::remove_dir_all(self.library.base.join("cache").join("covers"));
                 self.toast(format!("{} {found} {}", t("added"), t("items")));
             }
             self.index = index;
@@ -247,8 +250,7 @@ impl Ctx {
     pub fn sync_catalog(&mut self) {
         let root = self.root();
         let _ = std::fs::create_dir_all(&root);
-        let url = online::catalog_url(self.settings.catalog.as_deref());
-        self.downloads.push(Task::Sync { url, root });
+        self.downloads.push(Task::Sync { url: self.library.url.clone(), root });
     }
 
     /// Syncs once on a library folder that never was.

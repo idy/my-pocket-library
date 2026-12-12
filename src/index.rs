@@ -1,4 +1,4 @@
-//! The library index, `library.jsonl` in the save folder: a header line with
+//! The library index, `library.jsonl` in the content folder: a header line with
 //! the root, then one line per item. It can always be rebuilt from the
 //! folder. A quick scan reuses a file's ID while its path, size and
 //! modification time are unchanged; a full rebuild hashes every file again.
@@ -165,13 +165,26 @@ fn mtime(meta: &std::fs::Metadata) -> i64 {
     meta.modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
+        // An atomic replacement can have the same size and land within the
+        // same second as the cached edition. Preserve subsecond precision.
+        .map(|d| d.as_nanos() as i64)
         .unwrap_or(0)
 }
 
 impl Index {
-    pub fn load(save: &Path) -> Index {
-        let Ok(text) = std::fs::read_to_string(save.join(FILE)) else { return Index::default() };
+    /// Only display cached entries from the selected shelf while the startup
+    /// scan runs. A profile may still have an index from an older location.
+    pub fn load_for(library: &crate::Library) -> Index {
+        let index = Self::load(&library.base);
+        if index.root == library.root {
+            index
+        } else {
+            Index::default()
+        }
+    }
+
+    pub fn load(base: &Path) -> Index {
+        let Ok(text) = std::fs::read_to_string(base.join(FILE)) else { return Index::default() };
         let mut lines = text.lines();
         let Some(header) = lines.next().and_then(|l| serde_json::from_str::<Header>(l).ok()) else {
             return Index::default();
@@ -186,9 +199,9 @@ impl Index {
         }
     }
 
-    pub fn store(&self, save: &Path) -> std::io::Result<()> {
-        std::fs::create_dir_all(save)?;
-        let tmp = save.join(format!("{FILE}.new"));
+    pub fn store(&self, base: &Path) -> std::io::Result<()> {
+        std::fs::create_dir_all(base)?;
+        let tmp = base.join(format!("{FILE}.new"));
         {
             let mut out = std::io::BufWriter::with_capacity(64 << 10, std::fs::File::create(&tmp)?);
             let root = self.root.to_string_lossy();
@@ -207,7 +220,7 @@ impl Index {
             }
             out.into_inner().map_err(|e| e.into_error())?.sync_all()?;
         }
-        crate::replace_file(&tmp, &save.join(FILE))
+        crate::replace_file(&tmp, &base.join(FILE))
     }
 
     pub fn present(&self) -> impl Iterator<Item = &Entry> {
@@ -489,6 +502,22 @@ mod tests {
         assert_eq!(switched.entries.len(), 1, "another root starts a fresh index");
         std::fs::remove_dir_all(root).unwrap();
         std::fs::remove_dir_all(other).unwrap();
+    }
+
+    #[test]
+    fn quick_scan_detects_replacement_in_the_same_second() {
+        let root = tmp("replace");
+        let replace = |bytes: &[u8], millis| {
+            put(&root, "Book/book.pdf", bytes);
+            let file = std::fs::File::options().write(true).open(root.join("Book/book.pdf")).unwrap();
+            file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_millis(millis)).unwrap();
+        };
+        replace(b"old", 1_700_000_000_100);
+        let first = Index::default().scan(&root, Scan::Quick, 1).unwrap();
+        replace(b"new", 1_700_000_000_800);
+        let second = first.scan(&root, Scan::Quick, 2).unwrap();
+        assert_ne!(first.present().next().unwrap().id, second.present().next().unwrap().id);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

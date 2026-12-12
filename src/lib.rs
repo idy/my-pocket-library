@@ -21,8 +21,19 @@ pub use my_pocket_core::{images, natural, now, power, replace_file, save_dir, vo
 
 use std::path::{Path, PathBuf};
 
-/// Where My Pocket Library stores its synced online catalogue and downloaded
-/// media: `$GIZLET_SAVE_DIR/library`.
-pub fn library_root(save: &Path) -> PathBuf {
-    my_pocket_core::library_root(save, None)
+/// Resolve the catalogue once so later syncs and resumed downloads always use
+/// the same content area. Only the official catalogue can be shared.
+pub struct Library {
+    pub base: PathBuf,
+    pub root: PathBuf,
+    pub url: String,
+}
+
+impl Library {
+    pub fn open(save: &Path, configured: Option<&str>) -> std::io::Result<Self> {
+        let url = online::catalog_url(configured);
+        let base = my_pocket_core::content_dir(save, None, url == online::CATALOG_URL)?;
+        let root = my_pocket_core::ensure_library_root(&base, None)?;
+        Ok(Self { base, root, url })
+    }
 }

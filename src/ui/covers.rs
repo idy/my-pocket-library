@@ -1,6 +1,6 @@
 //! Pictures for the shelf, made off the main thread and kept as textures:
 //! each item's cover (`cover.jpg` or `cover.png`, else the first page),
-//! scaled once and cached as a PNG under `cache/covers` in the save folder,
+//! scaled once and cached as a PNG under `cache/covers` in the content folder,
 //! which can be deleted at any time; the cards drawn from those covers; and
 //! the fixed pictures of the home screen. Textures not drawn for a while
 //! are let go.
@@ -74,9 +74,9 @@ pub struct Covers {
 }
 
 impl Covers {
-    pub fn new(save: &Path, scale: f32) -> Covers {
+    pub fn new(base: &Path, scale: f32) -> Covers {
         Covers {
-            dir: save.join("cache").join("covers"),
+            dir: base.join("cache").join("covers"),
             scale: scale.clamp(1.0, 3.0),
             raw: HashMap::new(),
             made: HashMap::new(),

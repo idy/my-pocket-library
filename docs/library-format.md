@@ -2,7 +2,8 @@
 
 [简体中文](library-format.zh-CN.md)
 
-My Pocket Library stores its synced online library inside `$GIZLET_SAVE_DIR/library/`.
+My Pocket Library stores its official catalogue and downloads inside `$GIZLET_SHARED_DIR/library/`.
+Custom catalogues and launchers without `GIZLET_SHARED_DIR` use `$GIZLET_SAVE_DIR/library/`.
 Its folders are the shelf's own tree, organised the way a child should browse,
 for example by kind, series and level. This document describes that folder format
 and the authoring tools used to prepare catalogues.

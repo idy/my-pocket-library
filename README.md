@@ -1,6 +1,6 @@
 # My Pocket Library · 我的口袋图书馆
 
-My Pocket Library is a Gizlet app for children to read along with timed subtitles and listen offline. It syncs its library from an online catalogue at `pocketlibrary.cc` into the app's save folder and keeps each profile's reading progress. The installer ships without media.
+My Pocket Library is a Gizlet app for children to read along with timed subtitles and listen offline. It syncs its library from an online catalogue at `pocketlibrary.cc` and keeps each profile's reading progress separate. The installer ships without media.
 
 <p align="center">
   <img src="store/screenshots/shelf.png" width="48%" alt="The shelf, browsing a folder of picture books">&nbsp;
@@ -13,7 +13,7 @@ My Pocket Library is a Gizlet app for children to read along with timed subtitle
 ## Features
 
 - **Browse the shelf.** Browse the cover carousel or choose chapters from a vertical list when they share an album cover. X searches titles, tags and levels. The synced directory structure follows the [library format](docs/library-format.md) ([中文](docs/library-format.zh-CN.md)).
-- **Download for offline use.** On first launch (or via **Update catalogue** in Settings), the app syncs `https://pocketlibrary.cc/my-pocket-library/pocket-dir.json` into `$GIZLET_SAVE_DIR/library/`, storing titles, descriptions and covers alongside the shelf tree. Download an episode or a whole album and play it offline.
+- **Download for offline use.** On first launch (or via **Update catalogue** in Settings), the app syncs `https://pocketlibrary.cc/my-pocket-library/pocket-dir.json` into `library/`, storing titles, descriptions and covers alongside the shelf tree. Download an episode or a whole album and play it offline.
 - **Read along.** A picture book (one track a page) plays each page and turns it when the audio ends. A textbook plays a page's parts on A. Whole page or fit-width scrolling, 1×/0.75×/0.5× speed with the pitch kept, and repeat.
 - **Read the words.** A talk or story with `subtitles.srt` shows its lines in time with the audio, the one being spoken large; one with only `article.txt` scrolls along. Their PDFs are left for printing.
 - **Listen.** Y plays an album, a book's audio or a video's sound in order. After a few seconds the screen locks and the backlight turns off while it plays. Volume keys work while locked; any other button, the power key included, lights the screen with "Hold A to unlock", and holding A for two seconds unlocks. A bedtime timer fades out and puts the handheld to sleep.
@@ -55,7 +55,7 @@ My Pocket Library ships self-contained packages for four targets in `gizlet.toml
 | macOS (Intel) | `x86_64-apple-darwin` | `full` | Native AVFoundation (no external installs) + bundled PDFium |
 | Windows x64 | `x86_64-pc-windows-msvc` | `full` | Native Media Foundation (static CRT, no VC++ redistributable) + bundled PDFium |
 
-On desktop platforms, the window is resizable with HiDPI support and fills any screen ratio edge-to-edge without letterboxing. All platforms store the synced catalogue and downloaded media under `GIZLET_SAVE_DIR/library`. Optional GStreamer libraries are still used as a fallback on desktop for formats native players do not decode (such as `.ogg`/`.opus`/`.mkv`).
+On desktop platforms, the window is resizable with HiDPI support and fills any screen ratio edge-to-edge without letterboxing. Optional GStreamer libraries are still used as a fallback on desktop for formats native players do not decode (such as `.ogg`/`.opus`/`.mkv`).
 
 No browser (`wasm32-unknown-emscripten`) package is shipped: My Pocket Library caches media offline on disk, renders PDFs with native PDFium, and fetches external library catalogs blocked by the web player's Content-Security-Policy.
 
@@ -90,12 +90,14 @@ Try it on a computer with generated content:
 ```sh
 python3 tools/make-samples.py                 # samples/library
 mkdir -p save && ln -sfn "$PWD/samples/library" save/library
+unset GIZLET_SHARED_DIR
 ./scripts/dev.sh run
 ```
 
 | Variable | Effect |
 | --- | --- |
-| `GIZLET_SAVE_DIR` | The profile's save folder (`./save` by default); synced catalogue and downloads live in `$GIZLET_SAVE_DIR/library` |
+| `GIZLET_SAVE_DIR` | The profile's save folder (`./save` by default) |
+| `GIZLET_SHARED_DIR` | The launcher's device-wide content folder for this app's official catalogue |
 | `GIZLET_LANG` | `zh-CN` for Chinese |
 | `GIZLET_INPUT_CONFIG` | Path to a [gizlet/device-input](https://github.com/gizlet/device-input) JSON mapping file |
 | `GIZLET_SWAP_AB` | `1` to swap controller A and B when no `GIZLET_INPUT_CONFIG` is loaded |
@@ -108,16 +110,20 @@ mkdir -p save && ln -sfn "$PWD/samples/library" save/library
 
 `cargo run --no-default-features --example probe -- FILE` checks PDF rendering or playback without the UI, also on a handheld through `gizlet-run`.
 
-## Save folder
+## Downloads and profile data
 
-| File | Holds |
-| --- | --- |
-| `library/` | Synced online catalogue (`.pocket-dir.json`, covers) and downloaded episodes |
-| `settings.ini` | Screen-off delay, bedtime timer, and optional `catalog=` override |
-| `library.jsonl` | The library index: a header, then one item per line with its files' content IDs. Rebuilt from `library/` at any time; missing items stay, marked `missing` |
-| `progress.jsonl` | Reading events, appended (`open`, `pos` every 10 s, `done`); compacted into `snap` lines past 512 KiB |
-| `state.json` | The progress folded per item, written at start and exit |
-| `cache/` | Cover pictures; safe to delete |
+Profiles on a device share the official catalogue and downloads through `GIZLET_SHARED_DIR`. On first use, the app moves an existing official library into that folder and fills gaps in an existing shared collection. If the launcher omits `GIZLET_SHARED_DIR` or the effective URL is a custom one, content stays under `GIZLET_SAVE_DIR`. `SHELF_CATALOG` takes precedence over `catalog=` in the profile's settings.
+
+On Gizlet OS with the system download service, shared downloads can continue after you leave the app. Reopening the shelf picks up completed episodes and ongoing downloads. On other systems downloads run inside the app.
+
+| Folder | File | Holds |
+| --- | --- | --- |
+| Content | `library/` | Synced online catalogue (`.pocket-dir.json`, covers) and downloaded episodes |
+| Content | `library.jsonl` | Rebuildable index with the content IDs of each item's files. Missing items stay marked `missing` |
+| Content | `cache/covers/`, `cache/fonts/` | Regenerable cover and font caches |
+| Profile | `settings.ini` | Screen-off delay, bedtime timer, and optional `catalog=` override |
+| Profile | `progress.jsonl` | Reading events (`open`, `pos` every 10 s, `done`), compacted into `snap` lines past 512 KiB |
+| Profile | `state.json` | Progress per item, written at start and exit |
 
 ## Key files
 
