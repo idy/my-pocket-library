@@ -3,6 +3,8 @@
 # desktop build, with the generated sample library and the Chinese UI, into
 # store/screenshots. Runs in the background without taking focus.
 set -eu
+# Keep fixtures in the temporary profile even when launched from Gizlet.
+unset GIZLET_SHARED_DIR GIZLET_BROKER
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 [ -d samples/library ] || python3 tools/make-samples.py

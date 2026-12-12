@@ -2,7 +2,7 @@
 //!
 //! The catalogue, `pocket-dir.json`, describes the whole online library as
 //! a list of folders (see `tools/publish-library.py`). Syncing writes each
-//! folder's `.pocket-dir.json` and cover into `$GIZLET_SAVE_DIR/library/`
+//! folder's `.pocket-dir.json` and cover under the selected library root
 //! without deleting already-downloaded content.
 //!
 //! An album's episodes download one at a time, each into a hidden folder
@@ -64,9 +64,9 @@ pub fn install_album(album: &Path, info: &Dir, progress: &dyn Fn(Step)) -> Resul
     core::install_collection(album, info, POLICY, progress)
 }
 
-/// Starts the background download thread configured with [`POLICY`].
-pub fn start_downloads() -> Downloads {
-    Downloads::start::<DirExtra, Empty>(POLICY)
+/// Follow the system queue for this library, including jobs from an earlier run.
+pub fn start_downloads(root: &Path) -> Downloads {
+    Downloads::start_for_root::<DirExtra, Empty>(POLICY, root)
 }
 
 #[cfg(test)]
@@ -141,6 +141,76 @@ mod tests {
     fn default_catalog_url_targets_pocketlibrary() {
         assert_eq!(core::default_catalog_url(PROJECT), CATALOG_URL);
         assert_eq!(CATALOG_URL, "https://pocketlibrary.cc/my-pocket-library/pocket-dir.json");
+    }
+
+    #[test]
+    fn profiles_share_only_the_official_shelf() {
+        use crate::index::{Index, Scan};
+        use crate::progress::{Event, Progress};
+        use crate::settings::Settings;
+        use crate::Library;
+
+        // Change launcher variables in child processes, away from parallel tests.
+        let Some(base) = std::env::var_os("SHELF_TEST_STORAGE").map(PathBuf::from) else {
+            let base = temp("profiles");
+            let shared = base.join("shared");
+            for (dir, url) in [(Path::new(""), ""), (&shared, ""), (&shared, "https://example.org/private.json")] {
+                let result = std::process::Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "online::tests::profiles_share_only_the_official_shelf"])
+                    .env("SHELF_TEST_STORAGE", &base)
+                    .env("GIZLET_SHARED_DIR", dir)
+                    .env_remove("GIZLET_BROKER")
+                    .env("SHELF_CATALOG", url)
+                    .status()
+                    .unwrap();
+                assert!(result.success());
+            }
+            fs::remove_dir_all(base).unwrap();
+            return;
+        };
+
+        let a = base.join("a");
+        let b = base.join("b");
+        let shared = base.join("shared");
+        let first = Library::open(&a, Some(CATALOG_URL)).unwrap();
+        if !std::env::var("SHELF_CATALOG").unwrap().is_empty() {
+            assert_eq!(first.base, a, "environment takes precedence over settings");
+            assert_eq!(first.root, a.join("library"));
+            return;
+        }
+        if my_pocket_core::shared_dir().is_none() {
+            // Old launcher, then an upgrade with the same official catalogue.
+            assert_eq!(first.root, a.join("library"));
+            let url = site(&base.join("site"), &["001 One", "002 Two"]);
+            sync(&url, &first.root, 1).unwrap();
+            let marker = serde_json::json!({"url": CATALOG_URL, "catalog": "c1", "synced": 1});
+            fs::write(first.root.join(SYNCED), marker.to_string()).unwrap();
+            return;
+        }
+        assert_eq!(first.root, shared.join("library"));
+        assert!(first.root.join(SYNCED).is_file() && !a.join("library").exists());
+        let before = Index::default().scan(&first.root, Scan::Quick, 2).unwrap();
+        before.store(&first.base).unwrap();
+        assert_eq!(before.remote_episodes("").len(), 2);
+        // The worker finishes while the app is closed. The stored index predates it.
+        install_album(&first.root.join("en/book"), &before.dirs["en/book"], &|_| {}).unwrap();
+        let second = Library::open(&b, None).unwrap();
+        let cached = Index::load_for(&second);
+        assert_eq!(cached, before);
+        let after = cached.scan(&second.root, Scan::Quick, 3).unwrap();
+        assert_eq!(after.present().count(), 2);
+        assert!(after.remote_episodes("").is_empty());
+        let id = after.present().next().unwrap().id.clone();
+        Progress::open(&a).unwrap().record(Event { ev: "open".into(), id, ..Event::default() }).unwrap();
+        assert!(Progress::open(&b).unwrap().records.is_empty());
+        assert!(!shared.join("progress.jsonl").exists() && !shared.join("state.json").exists());
+
+        fs::write(a.join("settings.ini"), "folder=old\ncatalog=https://example.org/private.json\n").unwrap();
+        let custom = Library::open(&a, Settings::load(&a).catalog.as_deref()).unwrap();
+        assert_eq!(custom.base, a);
+        assert!(!shared.join("settings.ini").exists());
+        before.store(&a).unwrap();
+        assert_eq!(Index::load_for(&custom), Index::default(), "ignore an index for a different root");
     }
 
     #[test]
