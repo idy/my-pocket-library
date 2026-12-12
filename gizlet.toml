@@ -1,6 +1,6 @@
 id = "io.gizlet.shelf"
 name = "My Pocket Library"
-version = "0.4.4"
+version = "0.4.5"
 kind = "app"
 category = "app"
 subcategories = ["learning"]
